@@ -43,3 +43,16 @@ test('tree creeps before it goes', () => {
   const { fall } = drop('hinge')
   expect(fall.time).toBeGreaterThan(3)
 })
+
+test('fall continues from the angle the wedge tipped the tree to', () => {
+  const tree: Tree = { diameter: 0.5, height: 20, lean: 0, leanHeading: 0 }
+  const cut: Cut = {
+    aim: 0, notchDepth: 0.25, notchAngle: rad(60), backHeight: 0.03, backDepth: 0.34, backSkew: 0, wedgeLift: 0.04,
+  }
+  const result = { status: 'falling', cause: 'hinge', heading: 0, hingeThickness: 0.03, load: 1 } as const
+  const fall = createFall(tree, cut, result, 0.1)
+  advance(fall, 0.01)
+  expect(fall.angle).toBeCloseTo(0.1, 3)
+  while (!fall.resting) advance(fall, 1 / 60)
+  expect(fall.angle).toBeGreaterThan(rad(70))
+})

@@ -2,14 +2,16 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Dust } from './dust'
 import { CUT_HEIGHT, type Fall, SECTION_TOP } from './fall'
-import { type Cut, type Tree, backLine, notchLine } from './physics'
+import { type Cut, type Tree, backLine, notchLine, wedgeTilt } from './physics'
 import { Splinters } from './splinters'
 import { bark, wood } from './textures'
 import { BARK_REPEAT, BARK_TILE, Crown, forest, rootFlare, upperTrunk } from './tree'
+import { WedgeTool } from './wedge'
 
 const KERF = 0.01
 const SEGMENTS = 72
 export const STAKE_DISTANCE = 14
+const PANEL_WIDTH = 294
 
 type Point = [x: number, z: number]
 type Surface = (x: number) => number
@@ -62,9 +64,14 @@ const saw = new THREE.Group()
 const roots = new THREE.Group()
 const splinters = new Splinters()
 const dust = new Dust()
+const wedge = new WedgeTool()
 let crown: Crown | null = null
+/** Wedge lift as shown: springs to the real one after each hit, so the tree shivers */
+let lift = 0
+let liftSpeed = 0
+let shake = 0
 trunk.add(section, upper)
-scene.add(stump, trunk, roots, splinters.mesh, dust.points)
+scene.add(stump, trunk, roots, splinters.mesh, dust.points, wedge.group)
 
 const bar = new THREE.Mesh(
   new THREE.BoxGeometry(0.09, 0.007, 1),
@@ -153,6 +160,8 @@ export function drawTree(tree: Tree): void {
   clear(roots)
   splinters.clear()
   dust.clear()
+  wedge.reset()
+  lift = liftSpeed = shake = 0
   if (crown) {
     scene.remove(crown.mesh)
     crown.mesh.dispose()
@@ -242,8 +251,47 @@ export function startTearing(tree: Tree, cut: Cut, split: boolean): void {
   }, split ? 0.5 : 0.3)
 }
 
-export function showFall(fall: Fall, seconds: number): void {
-  const along = new THREE.Vector3(Math.cos(fall.heading), 0, Math.sin(fall.heading))
+export const isStriking = (): boolean => wedge.striking
+
+export function strikeWedge(onHit: () => void): void {
+  wedge.strike(() => {
+    shake = 1
+    onHit()
+  })
+}
+
+/** Angle the trunk has right now, the fall continues from it */
+export const shownTilt = (tree: Tree, cut: Cut): number => Math.max(0, wedgeTilt(tree, { ...cut, wedgeLift: lift }))
+
+export function showWedge(tree: Tree, cut: Cut, standing: boolean, seconds: number): void {
+  wedge.group.rotation.y = -cut.aim
+  const mouth = new THREE.Vector3(-tree.diameter / 2, CUT_HEIGHT + cut.backHeight, 0)
+  wedge.update(mouth, KERF + lift, seconds)
+
+  const settled = Math.abs(cut.wedgeLift - lift) < 1e-5 && Math.abs(liftSpeed) < 1e-4
+  if (!standing || cut.wedgeLift === 0 || seconds === 0) return
+  if (settled) {
+    lift = cut.wedgeLift
+    liftSpeed = 0
+  }
+  for (let i = 0; i < 10; i++) {
+    liftSpeed += ((cut.wedgeLift - lift) * 900 - liftSpeed * 14) * (seconds / 10)
+    lift += liftSpeed * (seconds / 10)
+  }
+
+  const x = notchLine(tree, cut)
+  const pivot = new THREE.Vector3(Math.cos(cut.aim) * x, CUT_HEIGHT, Math.sin(cut.aim) * x)
+  trunk.quaternion.setFromAxisAngle(new THREE.Vector3(Math.sin(cut.aim), 0, -Math.cos(cut.aim)), shownTilt(tree, cut))
+  trunk.position.copy(pivot).sub(pivot.clone().applyQuaternion(trunk.quaternion))
+  trunk.updateMatrixWorld()
+  if (!settled) crown?.follow(upper.matrixWorld, seconds)
+}
+
+export function showFall(fall: Fall, aim: number, seconds: number): void {
+  // the wedge tipped the trunk towards the notch, so turn to the fall heading gradually
+  const turn = Math.atan2(Math.sin(fall.heading - aim), Math.cos(fall.heading - aim))
+  const heading = aim + turn * THREE.MathUtils.smoothstep(fall.angle, fall.startAngle, fall.startAngle + 0.35)
+  const along = new THREE.Vector3(Math.cos(heading), 0, Math.sin(heading))
   trunk.quaternion.setFromAxisAngle(new THREE.Vector3(along.z, 0, -along.x), fall.angle)
   const start = along.clone().multiplyScalar(fall.massStart.s).setY(fall.massStart.y).applyQuaternion(trunk.quaternion)
   trunk.position.copy(along).multiplyScalar(fall.mass.s).setY(fall.mass.y).sub(start)
@@ -303,8 +351,17 @@ export function render(seconds: number): void {
     renderer.setPixelRatio(ratio)
     renderer.setSize(width, height, false)
     camera.aspect = width / height
+    // centre the tree in the part the panel does not cover
+    if (width > 700) camera.setViewOffset(width, height, -PANEL_WIDTH / 2, 0, width, height)
+    else camera.clearViewOffset()
     camera.updateProjectionMatrix()
   }
   controls.update()
+  const still = camera.position.clone()
+  if (shake > 0.01) {
+    shake *= Math.exp(-12 * seconds)
+    camera.position.y += Math.sin(performance.now() / 9) * 0.012 * shake
+  }
   renderer.render(scene, camera)
+  camera.position.copy(still)
 }

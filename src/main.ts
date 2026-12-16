@@ -101,7 +101,7 @@ function judge(cut: Cut): void {
     sawing = false
     $('message').textContent = result.cause === 'split' ? 'Barber chair! The trunk splits!' : 'Timber!'
     $<HTMLFieldSetElement>('back').disabled = true
-    fall = createFall(tree, cut, result)
+    fall = createFall(tree, cut, result, view.shownTilt(tree, cut))
     view.startTearing(tree, cut, result.cause === 'split')
     view.viewHinge(cut.aim)
   } else if (result.status === 'pinched') {
@@ -158,25 +158,29 @@ function frame(now: number): void {
     update()
   } else if (phase === 'falling') {
     advance(fall, dt)
-    view.showFall(fall, dt)
+    view.showFall(fall, rad(value('aim')), dt)
     if (fall.angle > 0.5 && !wideView) {
       wideView = true
       view.viewFall(fall.heading)
     }
     if (fall.resting) land()
   }
+  view.showWedge(tree, readCut(), phase === 'back', dt)
   view.render(dt)
   requestAnimationFrame(frame)
 }
 
 function startSaw(): void {
-  if (phase === 'back' && result.status !== 'pinched') sawing = true
+  if (phase === 'back' && result.status !== 'pinched' && !view.isStriking()) sawing = true
 }
 
 function hitWedge(): void {
-  if (phase !== 'back' || !canWedge(tree, readCut())) return
-  wedgeLift = Math.min(MAX_WEDGE_LIFT, wedgeLift + WEDGE_HIT)
-  update()
+  if (phase !== 'back' || view.isStriking() || wedgeLift >= MAX_WEDGE_LIFT || !canWedge(tree, readCut())) return
+  sawing = false
+  view.strikeWedge(() => {
+    wedgeLift = Math.min(MAX_WEDGE_LIFT, wedgeLift + WEDGE_HIT)
+    update()
+  })
 }
 
 for (const id of inputs) $(id).addEventListener('input', update)
