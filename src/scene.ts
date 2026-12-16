@@ -1,19 +1,18 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { Dust } from './dust'
+import { CUT_HEIGHT, type Fall, SECTION_TOP } from './fall'
 import { type Cut, type Tree, backLine, notchLine } from './physics'
+import { Splinters } from './splinters'
+import { bark, wood } from './textures'
+import { BARK_REPEAT, BARK_TILE, Crown, forest, rootFlare, upperTrunk } from './tree'
 
-const CUT_HEIGHT = 0.6
-const SECTION_TOP = CUT_HEIGHT + 1.4
 const KERF = 0.01
 const SEGMENTS = 72
 export const STAKE_DISTANCE = 14
 
 type Point = [x: number, z: number]
 type Surface = (x: number) => number
-
-const bark = new THREE.MeshStandardMaterial({ color: 0x6b4a32, roughness: 1, side: THREE.DoubleSide })
-const wood = new THREE.MeshStandardMaterial({ color: 0xe2bd80, roughness: 0.9, side: THREE.DoubleSide })
-const needles = new THREE.MeshStandardMaterial({ color: 0x2f5d34, roughness: 1, flatShading: true })
 
 const renderer = new THREE.WebGLRenderer({
   canvas: document.querySelector<HTMLCanvasElement>('#view')!, antialias: true,
@@ -52,23 +51,20 @@ stake.position.set(STAKE_DISTANCE, 1.2, 0)
 stake.castShadow = true
 scene.add(stake)
 
-for (let i = 0; i < 70; i++) {
-  const angle = i * 2.4
-  const distance = 34 + (i % 9) * 5
-  const height = 11 + (i % 5) * 2
-  const tree = new THREE.Mesh(new THREE.ConeGeometry(2.6, height, 7), needles)
-  tree.position.set(Math.cos(angle) * distance, height / 2, Math.sin(angle) * distance)
-  scene.add(tree)
-}
+scene.add(forest())
 
 /** Rotated so that local x is the notch direction */
 const stump = new THREE.Group()
 const trunk = new THREE.Group()
 const section = new THREE.Group()
-const crown = new THREE.Group()
+const upper = new THREE.Group()
 const saw = new THREE.Group()
-trunk.add(section, crown)
-scene.add(stump, trunk)
+const roots = new THREE.Group()
+const splinters = new Splinters()
+const dust = new Dust()
+let crown: Crown | null = null
+trunk.add(section, upper)
+scene.add(stump, trunk, roots, splinters.mesh, dust.points)
 
 const bar = new THREE.Mesh(
   new THREE.BoxGeometry(0.09, 0.007, 1),
@@ -97,29 +93,47 @@ function clip(polygon: Point[], distance: (point: Point) => number): Point[] {
   })
 }
 
-function prism(polygon: Point[], radius: number, bottom: Surface, top: Surface): THREE.Group {
+/** Vertical block of wood; turn keeps its bark in place when the notch direction changes */
+function prism(polygon: Point[], radius: number, turn: number, bottom: Surface, top: Surface): THREE.Group {
   const group = new THREE.Group()
   if (polygon.length < 3) return group
 
-  const outside: number[] = []
-  const inside: number[] = []
-  const at = ([x, z]: Point, surface: Surface) => [x, surface(x), z]
+  const outside = { positions: [] as number[], uvs: [] as number[], normals: [] as number[] }
+  const inside = { positions: [] as number[], uvs: [] as number[], normals: null }
+  const cutFace = (surface: Surface, ...points: Point[]) => {
+    for (const [x, z] of points) {
+      inside.positions.push(x, surface(x), z)
+      inside.uvs.push(0.5 + x / radius / 2, 0.5 + z / radius / 2)
+    }
+  }
   polygon.forEach((a, i) => {
     const b = polygon[(i + 1) % polygon.length]
-    const onBark = [a, b].every(([x, z]) => Math.hypot(x, z) > radius * 0.998)
-    ;(onBark ? outside : inside).push(
-      ...at(a, bottom), ...at(a, top), ...at(b, bottom),
-      ...at(b, bottom), ...at(a, top), ...at(b, top),
-    )
+    const corners = [[a, bottom], [a, top], [b, bottom], [b, bottom], [a, top], [b, top]] as const
+    // both ends of a straight cut lie on the bark too, its middle does not
+    if (Math.hypot(a[0] + b[0], a[1] + b[1]) / 2 > radius * 0.998) {
+      const start = Math.atan2(a[1], a[0])
+      const step = Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
+      for (const [point, surface] of corners) {
+        const y = surface(point[0])
+        const angle = start + turn + (point === b ? step : 0)
+        outside.positions.push(point[0], y, point[1])
+        outside.uvs.push((angle / Math.PI / 2) * BARK_REPEAT, y / BARK_TILE)
+        outside.normals.push(point[0] / radius, 0, point[1] / radius)
+      }
+    } else {
+      for (const [point, surface] of corners) cutFace(surface, point)
+    }
     if (i === 0 || i === polygon.length - 1) return
-    inside.push(...at(polygon[0], top), ...at(b, top), ...at(a, top))
-    inside.push(...at(polygon[0], bottom), ...at(a, bottom), ...at(b, bottom))
+    cutFace(top, polygon[0], b, a)
+    cutFace(bottom, polygon[0], a, b)
   })
 
-  for (const [positions, material] of [[outside, bark], [inside, wood]] as const) {
+  for (const [{ positions, uvs, normals }, material] of [[outside, bark], [inside, wood]] as const) {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geometry.computeVertexNormals()
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+    if (normals) geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+    else geometry.computeVertexNormals()
     const mesh = new THREE.Mesh(geometry, material)
     mesh.castShadow = mesh.receiveShadow = true
     group.add(mesh)
@@ -135,30 +149,29 @@ function clear(group: THREE.Group): void {
 }
 
 export function drawTree(tree: Tree): void {
-  clear(crown)
-  const radius = tree.diameter / 2
-  const length = tree.height - SECTION_TOP
-  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, y: number) => {
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.position.y = y
-    mesh.castShadow = true
-    crown.add(mesh)
+  clear(upper)
+  clear(roots)
+  splinters.clear()
+  dust.clear()
+  if (crown) {
+    scene.remove(crown.mesh)
+    crown.mesh.dispose()
   }
+  crown = new Crown(tree)
+  scene.add(crown.mesh)
+  roots.add(rootFlare(tree))
+  upper.add(upperTrunk(tree))
 
-  // sunk a bit, so the lean does not open a gap
-  add(new THREE.CylinderGeometry(0.03, radius, length + 0.15, 40), bark, length / 2 - 0.075)
-  for (let i = 0; i < 6; i++) {
-    const share = i / 6
-    const size = tree.height * 0.13 * (1 - share * 0.75)
-    add(new THREE.ConeGeometry(size, tree.height * 0.2, 11), needles, length * (0.38 + share * 0.56))
-  }
-
-  crown.position.y = SECTION_TOP
+  upper.position.y = SECTION_TOP
   const axis = new THREE.Vector3(Math.sin(tree.leanHeading), 0, -Math.cos(tree.leanHeading))
-  crown.quaternion.setFromAxisAngle(axis, tree.lean)
+  upper.quaternion.setFromAxisAngle(axis, tree.lean)
+  trunk.position.set(0, 0, 0)
+  trunk.quaternion.identity()
+  trunk.updateMatrixWorld()
+  crown.follow(upper.matrixWorld, 0)
 }
 
-export function drawCuts(tree: Tree, cut: Cut, notched: boolean, sawing: boolean): void {
+export function drawCuts(tree: Tree, cut: Cut, notched: boolean, sawing: boolean, split = false): void {
   clear(stump)
   clear(section)
   stump.rotation.y = section.rotation.y = -cut.aim
@@ -179,15 +192,18 @@ export function drawCuts(tree: Tree, cut: Cut, notched: boolean, sawing: boolean
   const back = clip(rest, ([x, z]) => backLine(tree, cut, z) - x)
   const hinge = clip(rest, ([x, z]) => x - backLine(tree, cut, z))
 
+  const block = (polygon: Point[], bottom: Surface, top: Surface) => prism(polygon, radius, cut.aim, bottom, top)
   stump.add(
-    prism(front, radius, flat(0), flat(CUT_HEIGHT)),
-    prism(hinge, radius, flat(0), flat(hingeY)),
-    prism(back, radius, flat(0), flat(backY)),
+    block(front, flat(0), flat(CUT_HEIGHT)),
+    block(hinge, flat(0), flat(hingeY)),
+    block(back, flat(0), flat(backY)),
   )
-  section.add(
-    prism(front, radius, (x) => CUT_HEIGHT + (x - notchX) * slope, flat(SECTION_TOP)),
-    prism(hinge, radius, flat(hingeY), flat(SECTION_TOP)),
-    prism(back, radius, flat(backY + KERF), flat(SECTION_TOP)),
+  section.add(block(back, flat(backY + KERF), flat(SECTION_TOP)))
+  // a split trunk leaves the wood in front of the back cut standing on the stump
+  const slab = split ? stump : section
+  slab.add(
+    block(front, (x) => CUT_HEIGHT + (x - notchX) * slope, flat(SECTION_TOP)),
+    block(hinge, flat(hingeY), flat(SECTION_TOP)),
   )
 
   // aim arrow on the ground
@@ -207,31 +223,80 @@ export function drawCuts(tree: Tree, cut: Cut, notched: boolean, sawing: boolean
   stump.add(saw)
 }
 
-/** Tip the trunk over the hinge. */
-export function tipTrunk(tree: Tree, cut: Cut, heading: number, angle: number): void {
-  const x = Math.min(notchLine(tree, cut), tree.diameter / 2)
-  const pivot = new THREE.Vector3(Math.cos(cut.aim) * x, CUT_HEIGHT, Math.sin(cut.aim) * x)
-  const axis = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading))
-  trunk.quaternion.setFromAxisAngle(axis, angle)
-  trunk.position.copy(pivot).sub(pivot.clone().applyQuaternion(trunk.quaternion))
+/** Fibres over the hinge, or along the whole split */
+export function startTearing(tree: Tree, cut: Cut, split: boolean): void {
+  const radius = tree.diameter / 2
+  const top = Math.max(CUT_HEIGHT, CUT_HEIGHT + cut.backHeight)
+  splinters.start(() => {
+    let x = 0
+    let z = 0
+    // hinge may be gone, so do not search forever
+    for (let i = 0; i < 200; i++) {
+      z = (Math.random() * 2 - 1) * radius
+      const from = backLine(tree, cut, z)
+      x = split ? from : from + Math.random() * (notchLine(tree, cut) - from)
+      if (Math.hypot(x, z) < radius * 0.97) break
+    }
+    const y = split ? top + Math.random() * (SECTION_TOP - top) : top
+    return new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), -cut.aim)
+  }, split ? 0.5 : 0.3)
 }
 
-/** Tip angle at which the trunk rests on the ground */
-export const restAngle = (tree: Tree): number =>
-  Math.PI / 2 + Math.asin(CUT_HEIGHT / tree.height) - tree.lean * 0.5
+export function showFall(fall: Fall, seconds: number): void {
+  const along = new THREE.Vector3(Math.cos(fall.heading), 0, Math.sin(fall.heading))
+  trunk.quaternion.setFromAxisAngle(new THREE.Vector3(along.z, 0, -along.x), fall.angle)
+  const start = along.clone().multiplyScalar(fall.massStart.s).setY(fall.massStart.y).applyQuaternion(trunk.quaternion)
+  trunk.position.copy(along).multiplyScalar(fall.mass.s).setY(fall.mass.y).sub(start)
+  trunk.updateMatrixWorld()
+  crown?.follow(upper.matrixWorld, seconds)
+  splinters.pull(trunk)
+  for (const s of fall.impacts) dust.puff(along.x * s, along.z * s, 14)
+}
 
 /** From the right side of the cut, so both the notch and the back cut are visible */
 export function viewCut(aim: number): void {
   camera.position.set(0.5, 1.5, 3.2).applyAxisAngle(new THREE.Vector3(0, 1, 0), -aim)
   controls.target.set(0, 0.8, 0)
+  controls.enabled = true
+  flight = null
 }
 
-export function viewFall(): void {
-  camera.position.set(-15, 10, 20)
-  controls.target.set(4, 4, 0)
+/** Close on the hinge first, so the tearing is visible */
+export function viewHinge(aim: number): void {
+  flyTo(new THREE.Vector3(-1.5, 1.45, 1.3), new THREE.Vector3(0.1, 0.8, 0), aim, 1.2)
 }
 
-export function render(): void {
+export function viewFall(heading: number): void {
+  flyTo(new THREE.Vector3(-9, 6.5, 21), new THREE.Vector3(6, 3.5, 0), heading, 2)
+}
+
+let flight: { from: THREE.Vector3[]; to: THREE.Vector3[]; seconds: number; done: number } | null = null
+
+function flyTo(position: THREE.Vector3, target: THREE.Vector3, heading: number, seconds: number): void {
+  const up = new THREE.Vector3(0, 1, 0)
+  flight = {
+    from: [camera.position.clone(), controls.target.clone()],
+    to: [position.applyAxisAngle(up, -heading), target.applyAxisAngle(up, -heading)],
+    seconds,
+    done: 0,
+  }
+  controls.enabled = false
+}
+
+function fly(seconds: number): void {
+  if (!flight) return
+  flight.done = Math.min(1, flight.done + seconds / flight.seconds)
+  const share = THREE.MathUtils.smoothstep(flight.done, 0, 1)
+  camera.position.lerpVectors(flight.from[0], flight.to[0], share)
+  controls.target.lerpVectors(flight.from[1], flight.to[1], share)
+  if (flight.done < 1) return
+  flight = null
+  controls.enabled = true
+}
+
+export function render(seconds: number): void {
+  fly(seconds)
+  dust.update(seconds)
   const { clientWidth: width, clientHeight: height } = renderer.domElement
   const ratio = Math.min(devicePixelRatio, 2)
   if (renderer.domElement.width !== Math.floor(width * ratio) || renderer.domElement.height !== Math.floor(height * ratio)) {
