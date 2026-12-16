@@ -1,3 +1,4 @@
+import { type Fall, advance, createFall } from './fall'
 import {
   type Cut, type Result, type Tree, MAX_WEDGE_LIFT, PINCH_LOAD, backLine, canWedge, evaluate, notchLine,
 } from './physics'
@@ -30,8 +31,8 @@ let backDepth: number
 let wedgeLift: number
 let result: Result
 let sawing = false
-let tip = 0
-let tipSpeed = 0
+let fall: Fall
+let wideView = false
 
 const value = (id: string) => $<HTMLInputElement>(id).valueAsNumber
 
@@ -49,7 +50,8 @@ function newTree(): void {
   tree = {
     diameter: between(0.35, 0.75),
     height: between(15, 24),
-    lean: rad(between(1, 6)),
+    // mostly small leans, rarely one heavy enough to split
+    lean: rad(1 + 11 * Math.random() ** 2.5),
     leanHeading: rad(between(-180, 180)),
   }
   start()
@@ -57,7 +59,8 @@ function newTree(): void {
 
 function start(): void {
   phase = 'notch'
-  backDepth = wedgeLift = tip = tipSpeed = 0
+  backDepth = wedgeLift = 0
+  wideView = false
   sawing = false
   const lean = deg(tree.leanHeading)
   const leansTo = lean === 0 ? 'straight at' : `${side(lean)} of`
@@ -80,8 +83,7 @@ function update(): void {
   for (const id of ['backHeight', 'backSkew']) $<HTMLInputElement>(id).disabled = backDepth > 0
 
   if (phase === 'back') judge(cut)
-  view.drawCuts(tree, cut, phase !== 'notch', phase === 'back')
-  view.tipTrunk(tree, cut, result?.heading ?? 0, tip)
+  view.drawCuts(tree, cut, phase !== 'notch', phase === 'back', phase === 'falling' && result.cause === 'split')
   drawTop(cut)
 
   $<HTMLButtonElement>('wedge').disabled = !canWedge(tree, cut) || wedgeLift >= MAX_WEDGE_LIFT
@@ -97,9 +99,11 @@ function judge(cut: Cut): void {
   if (result.status === 'falling') {
     phase = 'falling'
     sawing = false
-    $('message').textContent = 'Timber!'
+    $('message').textContent = result.cause === 'split' ? 'Barber chair! The trunk splits!' : 'Timber!'
     $<HTMLFieldSetElement>('back').disabled = true
-    view.viewFall()
+    fall = createFall(tree, cut, result)
+    view.startTearing(tree, cut, result.cause === 'split')
+    view.viewHinge(cut.aim)
   } else if (result.status === 'pinched') {
     sawing = false
     $('message').textContent = canWedge(tree, cut)
@@ -153,13 +157,15 @@ function frame(now: number): void {
     backDepth += SAW_SPEED * dt
     update()
   } else if (phase === 'falling') {
-    // rod tipping over its base, with a nudge to get it going
-    tipSpeed += ((1.5 * 9.81) / tree.height) * Math.sin(tip + 0.05) * dt
-    tip = Math.min(view.restAngle(tree), tip + tipSpeed * dt)
-    view.tipTrunk(tree, readCut(), result.heading, tip)
-    if (tip === view.restAngle(tree)) land()
+    advance(fall, dt)
+    view.showFall(fall, dt)
+    if (fall.angle > 0.5 && !wideView) {
+      wideView = true
+      view.viewFall(fall.heading)
+    }
+    if (fall.resting) land()
   }
-  view.render()
+  view.render(dt)
   requestAnimationFrame(frame)
 }
 

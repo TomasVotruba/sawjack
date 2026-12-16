@@ -11,6 +11,9 @@ npm test
 ```
 
 - `src/physics.ts` - felling model, no rendering
+- `src/fall.ts` - rigid body fall: hinge, stump, ground and branch contacts
+- `src/tree.ts`, `src/textures.ts` - generated trunk, branches and textures
+- `src/splinters.ts`, `src/dust.ts` - torn hinge fibres and impact dust
 - `src/scene.ts` - Three.js scene
 - `src/main.ts` - controls and game loop
 
