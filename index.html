@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Sawjack</title>
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+<aside>
+  <h1>Sawjack</h1>
+  <p id="tree"></p>
+  <fieldset id="notch">
+    <legend>1. Notch</legend>
+    <label>Direction <output></output><input type="range" id="aim" min="-180" max="180" value="0"></label>
+    <label>Depth <output></output><input type="range" id="notchDepth" min="10" max="45" value="25"></label>
+    <label>Opening <output></output><input type="range" id="notchAngle" min="20" max="70" value="60"></label>
+    <button id="cutNotch">Cut notch</button>
+  </fieldset>
+  <fieldset id="back" disabled>
+    <legend>2. Back cut</legend>
+    <label>Height above notch <output></output><input type="range" id="backHeight" min="-10" max="20" value="3"></label>
+    <label>Saw angle <output></output><input type="range" id="backSkew" min="-15" max="15" value="0"></label>
+    <button id="saw">Hold to saw (Space)</button>
+    <button id="wedge">Hit wedge (W)</button>
+  </fieldset>
+  <svg id="top" viewBox="-60 -60 120 120" role="img" aria-label="Cut from above, notch at the top"></svg>
+  <p id="stats"></p>
+  <button id="retry">Same tree again</button>
+  <button id="next">New tree</button>
+</aside>
+<div id="message" role="status"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
