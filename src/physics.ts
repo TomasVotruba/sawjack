@@ -78,6 +78,11 @@ export const PINCH_LOAD = 0.35
 export const MAX_WEDGE_LIFT = 0.06
 export const MAX_CUTS = 8
 export const BAR_WIDTH = 0.09
+/** Depth at which the wood guides the whole tip, so it cannot kick back */
+export const TIP_BURIED = 0.05
+/** From this angle only the lower half of the tip touches the wood */
+export const SAFE_ENTRY = Math.PI / 12
+const STRAIGHT = 0.06
 
 const GRAVITY = 9.81
 const GREEN_WOOD_DENSITY = 900
@@ -132,15 +137,28 @@ export function planBore(tree: Tree, cuts: Cut[], side: number, hinge: number, s
 export const isBored = (tree: Tree, cut: Cut, strap: number): boolean =>
   cut.bore !== undefined && cut.bore.across >= tree.diameter && cut.bore.start <= strap + 1e-6
 
-/** Push the bar through first, then saw back towards the strap. */
-export function sawBore(tree: Tree, cut: Cut, plan: { front: number; strap: number }, step: number): void {
-  if (!cut.bore) return
+export type BoreStep = 'sawing' | 'kickback' | 'straighten'
+
+/**
+ * Push the bar through first, then saw back towards the strap.
+ * Entry is the angle of the bar: the upper half of the tip must not touch the wood before it is buried.
+ */
+export function sawBore(
+  tree: Tree, cut: Cut, plan: { front: number; strap: number }, step: number, entry: number,
+): BoreStep {
+  if (!cut.bore) return 'sawing'
+  const buried = cut.bore.across >= TIP_BURIED
+  if (!buried && entry < SAFE_ENTRY) return 'kickback'
+  if (buried && cut.bore.across < tree.diameter && entry > STRAIGHT) return 'straighten'
+
   if (cut.depth === 0) {
     cut.depth = plan.front
     cut.bore.start = Math.max(plan.strap, plan.front - BAR_WIDTH)
   }
-  if (cut.bore.across < tree.diameter) cut.bore.across = Math.min(tree.diameter, cut.bore.across + step)
+  const limit = buried ? tree.diameter : TIP_BURIED
+  if (cut.bore.across < tree.diameter) cut.bore.across = Math.min(limit, cut.bore.across + step)
   else cut.bore.start = Math.max(plan.strap, cut.bore.start - step)
+  return 'sawing'
 }
 
 export const planeHeight = (tree: Tree, cut: Cut, x: number, z: number): number =>

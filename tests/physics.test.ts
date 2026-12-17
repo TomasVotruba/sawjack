@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { type Cut, type Result, type Tree, type Work, evaluate, findNotches, isBored, planBore, sawBore } from '../src/physics'
+import { type Cut, type Result, type Tree, type Work, evaluate, findNotches, TIP_BURIED, isBored, planBore, sawBore } from '../src/physics'
 
 const rad = (degrees: number) => (degrees * Math.PI) / 180
 
@@ -134,7 +134,10 @@ test('cuts that never met are blamed on the missing notch', () => {
 function plunge(tree: Tree, hinge = 0.04, strap = 0.06): Cut {
   const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
   const plan = planBore(tree, notch(45), Math.PI, hinge, strap)
-  for (let i = 0; i < 2000 && !isBored(tree, cut, plan.strap); i++) sawBore(tree, cut, plan, 0.002)
+  for (let i = 0; i < 2000 && !isBored(tree, cut, plan.strap); i++) {
+    const entry = cut.bore!.across < TIP_BURIED ? rad(30) : 0
+    expect(sawBore(tree, cut, plan, 0.002, entry)).toBe('sawing')
+  }
   return cut
 }
 
@@ -157,7 +160,32 @@ test('strap holds a heavy leaner until it is cut, then the hinge steers without 
 test('plunge cut goes through the trunk before it goes back', () => {
   const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
   const plan = planBore(tree(), notch(45), Math.PI, 0.04, 0.06)
-  sawBore(tree(), cut, plan, 0.2)
+  sawBore(tree(), cut, plan, 0.2, rad(30))
+  sawBore(tree(), cut, plan, 0.15, 0)
   expect(cut.bore?.across).toBeCloseTo(0.2)
   expect(cut.bore?.start).toBeCloseTo(plan.front - 0.09)
+})
+
+test('straight bar kicks back and cuts nothing', () => {
+  const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
+  const plan = planBore(tree(), notch(45), Math.PI, 0.04, 0.06)
+  expect(sawBore(tree(), cut, plan, 0.01, 0)).toBe('kickback')
+  expect(sawBore(tree(), cut, plan, 0.01, rad(14))).toBe('kickback')
+  expect(cut).toMatchObject({ depth: 0, bore: { across: 0 } })
+})
+
+test('straightening the bar too early kicks back', () => {
+  const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
+  const plan = planBore(tree(), notch(45), Math.PI, 0.04, 0.06)
+  expect(sawBore(tree(), cut, plan, 0.03, rad(30))).toBe('sawing')
+  expect(sawBore(tree(), cut, plan, 0.03, 0)).toBe('kickback')
+})
+
+test('angled bar stops once the tip is buried', () => {
+  const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
+  const plan = planBore(tree(), notch(45), Math.PI, 0.04, 0.06)
+  sawBore(tree(), cut, plan, 0.2, rad(30))
+  expect(cut.bore?.across).toBe(TIP_BURIED)
+  expect(sawBore(tree(), cut, plan, 0.01, rad(30))).toBe('straighten')
+  expect(sawBore(tree(), cut, plan, 0.01, 0)).toBe('sawing')
 })

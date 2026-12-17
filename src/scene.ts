@@ -103,6 +103,7 @@ export function drawTree(tree: Tree): void {
   dust.clear()
   wedge.reset()
   lift = liftSpeed = shake = 0
+  kick = Infinity
   if (crown) {
     scene.remove(crown.mesh)
     crown.mesh.dispose()
@@ -122,17 +123,42 @@ export function drawTree(tree: Tree): void {
   crown.follow(upper.matrixWorld, 0)
 }
 
-export function drawWork(tree: Tree, work: Work, notches: Notch[], planned: Cut, sawing: boolean, split = false): void {
+export function drawWork(tree: Tree, work: Work, notches: Notch[], planned: Cut, entry: number, sawing: boolean, split = false): void {
   section.draw(work, notches, split)
   saw.visible = plan.visible = sawing
-  if (sawing) drawSaw(tree, work.cuts[work.active], planned)
+  if (sawing) drawSaw(tree, work.cuts[work.active], planned, entry)
 }
 
 export function dropNotch(index: number, cut: Cut): void {
   section.dropPiece(index, cut)
 }
 
-function drawSaw(tree: Tree, cut: Cut, planned: Cut): void {
+const vertical = new THREE.Vector3(0, 1, 0)
+const sawHome = { position: new THREE.Vector3(), yaw: 0, out: new THREE.Vector3(), turn: 1 }
+let kick = Infinity
+const KICK_SECONDS = 1.3
+
+/** Throw the saw out of the trunk, back at the operator. */
+export function kickBack(): void {
+  kick = 0
+  shake = 4
+}
+
+export const isKicking = (): boolean => kick < KICK_SECONDS
+
+function moveKick(seconds: number): void {
+  if (!isKicking()) return
+  kick += seconds
+  // out in a blink, then the operator brings it back
+  const back = THREE.MathUtils.smoothstep(kick, 0.35, KICK_SECONDS)
+  const thrown = Math.min(1, kick / 0.1) * (1 - back)
+  saw.position.copy(sawHome.position).addScaledVector(sawHome.out, 0.45 * thrown)
+  saw.position.y += 0.28 * thrown
+  saw.rotation.y = sawHome.yaw + sawHome.turn * 0.8 * thrown
+  saw.rotation.x = sawHome.turn * -0.5 * thrown
+}
+
+function drawSaw(tree: Tree, cut: Cut, planned: Cut, entry: number): void {
   const radius = tree.diameter / 2
   const barLength = tree.diameter + 0.15
   let forward = cut.depth
@@ -150,6 +176,18 @@ function drawSaw(tree: Tree, cut: Cut, planned: Cut): void {
   saw.position.set(x, planeHeight(tree, cut, x, z), z)
   // local x goes into the tree along the bar plane
   saw.rotation.set(0, -(cut.side + Math.PI), cut.tilt, 'YZX')
+  if (cut.bore) {
+    // swing the engine to the strap side around the tip
+    const out = new THREE.Vector3(-Math.sin(cut.side), 0, Math.cos(cut.side)).multiplyScalar(cut.bore.from)
+    const angle = entry * cut.bore.from
+    const arm = out.clone().multiplyScalar(barLength / 2)
+    saw.position.sub(arm).add(arm.clone().applyAxisAngle(vertical, angle))
+    saw.rotation.y += angle
+    sawHome.out.copy(out)
+    sawHome.turn = cut.bore.from
+  }
+  sawHome.position.copy(saw.position)
+  sawHome.yaw = saw.rotation.y
 
   // engine on the far side, so it does not hide the cut
   if (cut.depth === 0 && !cut.bore) {
@@ -302,6 +340,7 @@ export function render(seconds: number): void {
   fly(seconds)
   dust.update(seconds)
   section.update(seconds)
+  moveKick(seconds)
   const { clientWidth: width, clientHeight: height } = renderer.domElement
   const ratio = Math.min(devicePixelRatio, 2)
   if (renderer.domElement.width !== Math.floor(width * ratio) || renderer.domElement.height !== Math.floor(height * ratio)) {
