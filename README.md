@@ -24,6 +24,7 @@ npm test
 - `src/splinters.ts`, `src/dust.ts` - torn hinge fibres and impact dust
 - `src/wedge.ts` - felling wedge and the axe swing that drives it
 - `src/section.ts` - trunk carved by the cuts in a shader
+- `src/saw.ts`, `src/sawdust.ts` - chainsaw model with a running chain, and the chips it throws out
 - `src/scene.ts` - Three.js scene
 - `src/main.ts` - controls and game loop
 
