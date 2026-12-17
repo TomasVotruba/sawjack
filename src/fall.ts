@@ -22,6 +22,7 @@ interface ContactPoint extends Vec {
 
 export interface Fall {
   heading: number
+  startAngle: number
   angle: number
   spin: number
   massStart: Vec
@@ -50,7 +51,7 @@ export function branchLength(tree: Tree, y: number): number {
   return share < 0 ? 0 : tree.height * 0.15 * Math.max(0, 1 - share) ** 0.8 + 0.15
 }
 
-export function createFall(tree: Tree, cut: Cut, result: Result): Fall {
+export function createFall(tree: Tree, cut: Cut, result: Result, startAngle = 0): Fall {
   const radius = tree.diameter / 2
   const split = result.cause === 'split'
   const lean = tree.lean * Math.cos(tree.leanHeading - result.heading)
@@ -75,7 +76,8 @@ export function createFall(tree: Tree, cut: Cut, result: Result): Fall {
   const kilograms = weight(tree) / GRAVITY
   return {
     heading: result.heading,
-    angle: 0,
+    startAngle,
+    angle: startAngle,
     spin: 0,
     massStart,
     mass: { ...massStart },
@@ -152,8 +154,8 @@ function step(fall: Fall): void {
     const inertia = fall.inertia + fall.kilograms * (toMass.s ** 2 + toMass.y ** 2)
     // fibres give up gradually, so the tree creeps first and then goes
     let moment = force.torque + force.s * toMass.y - force.y * toMass.s
-    moment -= fall.hingeMoment * Math.exp(-fall.angle / 0.08)
-    if (fall.angle < 0.15) moment = Math.max(moment, fall.kilograms * GRAVITY * toMass.y * 0.03)
+    moment -= fall.hingeMoment * Math.exp(-(fall.angle - fall.startAngle) / 0.08)
+    if (fall.angle < fall.startAngle + 0.15) moment = Math.max(moment, fall.kilograms * GRAVITY * toMass.y * 0.03)
     fall.spin += (moment / inertia) * STEP
     fall.angle += fall.spin * STEP
 

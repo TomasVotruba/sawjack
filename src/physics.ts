@@ -98,6 +98,12 @@ function control(tree: Tree, cut: Cut): number {
   return cut.backHeight > tree.diameter * 0.2 ? notch * 0.6 : notch
 }
 
+/** Angle by which the wedge tips the tree over the hinge */
+export function wedgeTilt(tree: Tree, cut: Cut): number {
+  const hingeX = (notchLine(tree, cut) + Math.min(notchLine(tree, cut), backLine(tree, cut, 0))) / 2
+  return cut.wedgeLift / Math.max(tree.diameter / 4, hingeX + tree.diameter / 2)
+}
+
 export function evaluate(tree: Tree, cut: Cut): Result {
   const radius = tree.diameter / 2
   const hinge = measureHinge(tree, cut)
@@ -106,8 +112,7 @@ export function evaluate(tree: Tree, cut: Cut): Result {
 
   const leanReach = massCentreHeight(tree) * Math.sin(tree.lean)
   const leanAngle = tree.leanHeading - cut.aim
-  const wedgeTilt = cut.wedgeLift / Math.max(radius / 2, hingeX + radius)
-  const massX = leanReach * Math.cos(leanAngle) + massCentreHeight(tree) * Math.sin(wedgeTilt)
+  const massX = leanReach * Math.cos(leanAngle) + massCentreHeight(tree) * Math.sin(wedgeTilt(tree, cut))
   const massZ = leanReach * Math.sin(leanAngle)
 
   const standing = { cause: null, heading: cut.aim, hingeThickness }
