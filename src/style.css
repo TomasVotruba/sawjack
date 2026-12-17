@@ -8,6 +8,8 @@ fieldset { margin: 8px 0; padding: 8px 10px; border: 1px solid #b9bda6; border-r
 fieldset:disabled { opacity: .45; }
 legend { font-weight: 600; }
 label { display: block; margin-bottom: 4px; }
+label[hidden] { display: none; }
+.check input { width: auto; margin: 0 4px 0 0; vertical-align: -1px; }
 output { float: right; font-variant-numeric: tabular-nums; }
 input { width: 100%; accent-color: #b4501e; }
 button { width: 100%; margin-top: 4px; padding: 6px; border: 0; border-radius: 5px; background: #45603a; color: #fff; font: inherit; cursor: pointer; touch-action: none; user-select: none; }

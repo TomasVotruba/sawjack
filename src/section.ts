@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { SECTION_TOP } from './fall'
-import { type Cut, type Notch, type Tree, KERF, MAX_CUTS, hingeHeight, mainCut, type Work } from './physics'
+import { type Cut, type Notch, type Tree, type Work, KERF, MAX_CUTS, hingeHeight, mainCut } from './physics'
 import { bark, wood } from './textures'
 import { BARK_REPEAT, BARK_TILE } from './tree'
 
@@ -15,6 +15,7 @@ const CARVE = /* glsl */ `
 varying vec3 vWood;
 uniform vec4 uCuts[${MAX_CUTS}];
 uniform float uDepths[${MAX_CUTS}];
+uniform vec3 uBores[${MAX_CUTS}];
 uniform int uCutCount;
 uniform int uMainCut;
 uniform vec2 uNotches[${MAX_NOTCHES}];
@@ -27,7 +28,11 @@ uniform int uPart;
 uniform bool uCap;
 
 float inwardAt(int i) { return uRadius - dot(vWood.xz, uCuts[i].xy); }
-bool covers(int i) { return inwardAt(i) < uDepths[i]; }
+bool covers(int i) {
+  float distance = inwardAt(i);
+  float sideways = dot(vWood.zx, uCuts[i].xy * vec2(1.0, -1.0)) * uBores[i].z;
+  return distance < uDepths[i] && distance > uBores[i].x && sideways > uBores[i].y;
+}
 float planeAt(int i) { return uCuts[i].z + inwardAt(i) * uCuts[i].w; }
 bool inNotch(int n) {
   int top = int(uNotches[n].x);
@@ -62,6 +67,8 @@ const PARTS: Part[] = ['stump', 'trunk', 'piece']
 const shared = {
   uCuts: { value: Array.from({ length: MAX_CUTS }, () => new THREE.Vector4()) },
   uDepths: { value: new Array<number>(MAX_CUTS).fill(0) },
+  /** Wood left at the bark, sideways limit, side of the bar */
+  uBores: { value: Array.from({ length: MAX_CUTS }, () => new THREE.Vector3()) },
   uCutCount: { value: 0 },
   uMainCut: { value: 0 },
   uNotches: { value: Array.from({ length: MAX_NOTCHES }, () => new THREE.Vector2()) },
@@ -165,7 +172,7 @@ export class Section {
     })
   }
 
-  /** Flat wood faces along both sides of each kerf, and the wall at its end */
+  /** Flat wood faces along both sides of each kerf, and the walls where it ends in the wood */
   private cutFaces(cuts: Cut[], wallOffset: number): THREE.BufferGeometry {
     const positions: number[] = []
     const uvs: number[] = []
@@ -180,7 +187,13 @@ export class Section {
       const cos = Math.cos(cut.side)
       const sin = Math.sin(cut.side)
       const inward = (x: number, z: number) => this.radius - x * cos - z * sin
-      const polygon = clip(this.disc(), ([x, z]) => cut.depth - inward(x, z))
+      let polygon = clip(this.disc(), ([x, z]) => cut.depth - inward(x, z))
+      if (cut.bore) {
+        const { start, across, from } = cut.bore
+        polygon = clip(polygon, ([x, z]) => inward(x, z) - start)
+        polygon = clip(polygon, ([x, z]) => (z * cos - x * sin) * from - (this.radius - across))
+      }
+      if (polygon.length < 3) continue
       for (const offset of [-KERF / 2, KERF / 2]) {
         const surface: Surface = (x, z) => cut.height + inward(x, z) * Math.tan(cut.tilt) + offset
         for (let i = 1; i < polygon.length - 1; i++) {
@@ -190,18 +203,23 @@ export class Section {
         }
       }
 
-      const reach = this.radius - cut.depth - wallOffset
-      const half = Math.sqrt(Math.max(0, (this.radius * 0.999) ** 2 - reach ** 2))
-      const a: Point = [cos * reach + sin * half, sin * reach - cos * half]
-      const b: Point = [cos * reach - sin * half, sin * reach + cos * half]
       const low: Surface = () => 0
       const high: Surface = () => SECTION_TOP
-      add(low, a)
-      add(high, a)
-      add(low, b)
-      add(low, b)
-      add(high, a)
-      add(high, b)
+      polygon.forEach((from, i) => {
+        const to = polygon[(i + 1) % polygon.length]
+        const length = Math.hypot(to[0] - from[0], to[1] - from[1])
+        // edges along the bark need no wall
+        if (length < 1e-5 || Math.hypot(from[0] + to[0], from[1] + to[1]) / 2 > this.radius * 0.997) return
+        const out: Point = [((to[1] - from[1]) / length) * wallOffset, ((from[0] - to[0]) / length) * wallOffset]
+        const a: Point = [from[0] + out[0], from[1] + out[1]]
+        const b: Point = [to[0] + out[0], to[1] + out[1]]
+        add(low, a)
+        add(high, a)
+        add(low, b)
+        add(low, b)
+        add(high, a)
+        add(high, b)
+      })
     }
     return geometryOf(positions, uvs)
   }
@@ -222,9 +240,11 @@ export class Section {
   }
 
   draw(work: Work, notches: Notch[], split: boolean): void {
-    work.cuts.forEach(({ side, height, tilt, depth }, i) => {
+    work.cuts.forEach(({ side, height, tilt, depth, bore }, i) => {
       shared.uCuts.value[i].set(Math.cos(side), Math.sin(side), height, Math.tan(tilt))
       shared.uDepths.value[i] = depth
+      if (bore) shared.uBores.value[i].set(bore.start, this.radius - bore.across, bore.from)
+      else shared.uBores.value[i].set(-1, -10, 1)
     })
     shared.uCutCount.value = work.cuts.length
     shared.uMainCut.value = mainCut(work)

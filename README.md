@@ -8,6 +8,8 @@ Pick a side, an angle and a height, then saw as deep as you want, as many times 
 2. Saw down at an angle above it, until both cuts meet and the notch falls out.
 3. Saw from the opposite side, slightly above the notch corner, and leave a hinge.
 
+A heavy forward leaner splits on that back cut. Use a plunge cut instead of step 3: the bar goes through behind the hinge and saws back to a strap, then a normal cut from the back releases the strap.
+
 ```bash
 npm install
 npm run dev

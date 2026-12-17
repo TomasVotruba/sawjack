@@ -20,6 +20,17 @@ export interface Cut {
   tilt: number
   /** Horizontal distance from the bark */
   depth: number
+  /** Set when the bar goes through the trunk sideways and leaves wood at the bark */
+  bore?: Bore
+}
+
+export interface Bore {
+  /** Wood left between the bark and the kerf */
+  start: number
+  /** How far the tip got through the trunk */
+  across: number
+  /** Which way the bar goes in: 1 or -1 along the kerf */
+  from: 1 | -1
 }
 
 export interface Work {
@@ -66,6 +77,7 @@ export const KERF = 0.01
 export const PINCH_LOAD = 0.35
 export const MAX_WEDGE_LIFT = 0.06
 export const MAX_CUTS = 8
+export const BAR_WIDTH = 0.09
 
 const GRAVITY = 9.81
 const GREEN_WOOD_DENSITY = 900
@@ -95,15 +107,55 @@ export function weight(tree: Tree): number {
 export const inward = (tree: Tree, cut: Cut, x: number, z: number): number =>
   tree.diameter / 2 - x * Math.cos(cut.side) - z * Math.sin(cut.side)
 
+/** Distance along the kerf from the trunk centre, positive on the side where a bore starts */
+const sideways = (cut: Cut, x: number, z: number): number =>
+  (z * Math.cos(cut.side) - x * Math.sin(cut.side)) * (cut.bore?.from ?? 1)
+
+/** How far inside the kerf a point is, negative outside of it */
+function insideCut(tree: Tree, cut: Cut, x: number, z: number): number {
+  const distance = inward(tree, cut, x, z)
+  if (!cut.bore) return cut.depth - distance
+  const { start, across } = cut.bore
+  return Math.min(cut.depth - distance, distance - start, sideways(cut, x, z) - (tree.diameter / 2 - across))
+}
+
+export const isSevered = (tree: Tree, cut: Cut, x: number, z: number): boolean =>
+  cut.depth > 0 && insideCut(tree, cut, x, z) > 0
+
+/** Where a plunge cut ends, so the wanted hinge stays in front of it and the strap behind */
+export function planBore(tree: Tree, cuts: Cut[], side: number, hinge: number, strap: number) {
+  const facing = cuts.filter((cut) => !cut.bore && Math.abs(turn(cut.side, side + Math.PI)) < Math.PI / 4)
+  const front = Math.max(0.08, tree.diameter - Math.max(0, ...facing.map(({ depth }) => depth)) - hinge)
+  return { front, strap: Math.min(strap, front - 0.03) }
+}
+
+export const isBored = (tree: Tree, cut: Cut, strap: number): boolean =>
+  cut.bore !== undefined && cut.bore.across >= tree.diameter && cut.bore.start <= strap + 1e-6
+
+/** Push the bar through first, then saw back towards the strap. */
+export function sawBore(tree: Tree, cut: Cut, plan: { front: number; strap: number }, step: number): void {
+  if (!cut.bore) return
+  if (cut.depth === 0) {
+    cut.depth = plan.front
+    cut.bore.start = Math.max(plan.strap, plan.front - BAR_WIDTH)
+  }
+  if (cut.bore.across < tree.diameter) cut.bore.across = Math.min(tree.diameter, cut.bore.across + step)
+  else cut.bore.start = Math.max(plan.strap, cut.bore.start - step)
+}
+
 export const planeHeight = (tree: Tree, cut: Cut, x: number, z: number): number =>
   cut.height + inward(tree, cut, x, z) * Math.tan(cut.tilt)
 
 /** Cut that parts the tree from the stump */
 export const mainCut = (work: Work): number => work.wedgeCut ?? work.active
 
+/** Cut that made the back of the hinge: the plunge cut, if there is one */
+export const hingeCut = (work: Work): Cut =>
+  work.cuts.find(({ bore, depth }) => bore && depth > 0) ?? work.cuts[mainCut(work)]
+
 /** Height at which the hinge breaks */
 export function hingeHeight(work: Work): number {
-  const cut = work.cuts[mainCut(work)]
+  const cut = hingeCut(work)
   return cut.height + cut.depth * Math.tan(cut.tilt)
 }
 
@@ -111,7 +163,8 @@ export function hingeHeight(work: Work): number {
 export function canWedge(tree: Tree, work: Work, notches: Notch[]): boolean {
   const index = mainCut(work)
   const cut = work.cuts[index]
-  return cut.depth >= tree.diameter * 0.25
+  return !cut.bore
+    && cut.depth >= tree.diameter * 0.25
     && Math.abs(cut.tilt) < 0.2
     && !notches.some(({ upper, lower }) => upper === index || lower === index)
 }
@@ -135,7 +188,7 @@ export function findNotches(tree: Tree, cuts: Cut[]): Notch[] {
   const points = disc(tree)
   const notches: Notch[] = []
   cuts.forEach((a, i) => cuts.forEach((b, j) => {
-    if (j <= i || a.depth === 0 || b.depth === 0 || Math.abs(turn(a.side, b.side)) > Math.PI / 4) return
+    if (j <= i || a.bore || b.bore || a.depth === 0 || b.depth === 0 || Math.abs(turn(a.side, b.side)) > Math.PI / 4) return
 
     const side = a.side + turn(a.side, b.side) / 2
     const mouth = [Math.cos(side) * tree.diameter / 2, Math.sin(side) * tree.diameter / 2] as const
@@ -170,7 +223,7 @@ function readCells(tree: Tree, cuts: Cut[], notches: Notch[]): Cell[] {
     for (const cut of cuts) {
       if (cut.depth === 0) continue
       // cells on the edge of a cut count partly, so a thin hinge is measured well
-      hold *= Math.min(1, Math.max(0, (inward(tree, cut, x, z) - cut.depth) / size + 0.5))
+      hold *= Math.min(1, Math.max(0, 0.5 - insideCut(tree, cut, x, z) / size))
     }
     const open = notches.some(({ upper, lower }) =>
       inward(tree, cuts[upper], x, z) < cuts[upper].depth && inward(tree, cuts[lower], x, z) < cuts[lower].depth)
