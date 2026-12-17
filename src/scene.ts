@@ -2,7 +2,9 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Dust } from './dust'
 import { type Fall, SECTION_TOP } from './fall'
-import { type Cut, type Notch, type Tree, type Work, KERF, hingeHeight, inward, planeHeight, wedgeTilt } from './physics'
+import { type Cut, type Notch, type Tree, type Work,
+  BAR_WIDTH, KERF, hingeCut, hingeHeight, inward, isSevered, planeHeight, wedgeTilt,
+} from './physics'
 import { Section } from './section'
 import { Splinters } from './splinters'
 import { Crown, forest, rootFlare, upperTrunk } from './tree'
@@ -120,28 +122,37 @@ export function drawTree(tree: Tree): void {
   crown.follow(upper.matrixWorld, 0)
 }
 
-export function drawWork(tree: Tree, work: Work, notches: Notch[], stopDepth: number, sawing: boolean, split = false): void {
+export function drawWork(tree: Tree, work: Work, notches: Notch[], planned: Cut, sawing: boolean, split = false): void {
   section.draw(work, notches, split)
   saw.visible = plan.visible = sawing
-  if (sawing) drawSaw(tree, work.cuts[work.active], stopDepth)
+  if (sawing) drawSaw(tree, work.cuts[work.active], planned)
 }
 
 export function dropNotch(index: number, cut: Cut): void {
   section.dropPiece(index, cut)
 }
 
-function drawSaw(tree: Tree, cut: Cut, stopDepth: number): void {
+function drawSaw(tree: Tree, cut: Cut, planned: Cut): void {
   const radius = tree.diameter / 2
-  const reach = radius - cut.depth
-  const x = Math.cos(cut.side) * reach
-  const z = Math.sin(cut.side) * reach
+  const barLength = tree.diameter + 0.15
+  let forward = cut.depth
+  let along = 0
+  if (cut.bore) {
+    // tip first through the trunk, then back towards the strap
+    const started = cut.depth > 0
+    forward = started ? Math.min(cut.depth, cut.bore.start + BAR_WIDTH) : planned.depth
+    along = (radius - cut.bore.across + barLength / 2) * cut.bore.from
+    engineSide = -cut.bore.from
+  }
+  const reach = radius - forward
+  const x = Math.cos(cut.side) * reach - Math.sin(cut.side) * along
+  const z = Math.sin(cut.side) * reach + Math.cos(cut.side) * along
   saw.position.set(x, planeHeight(tree, cut, x, z), z)
   // local x goes into the tree along the bar plane
   saw.rotation.set(0, -(cut.side + Math.PI), cut.tilt, 'YZX')
 
-  const barLength = tree.diameter + 0.15
   // engine on the far side, so it does not hide the cut
-  if (cut.depth === 0) {
+  if (cut.depth === 0 && !cut.bore) {
     const along = -Math.sin(cut.side + Math.PI) * camera.position.x + Math.cos(cut.side + Math.PI) * camera.position.z
     engineSide = along > 0 ? -1 : 1
   }
@@ -156,13 +167,15 @@ function drawSaw(tree: Tree, cut: Cut, stopDepth: number): void {
   const rim = Array.from({ length: 73 }, (_, i) => {
     const angle = (i / 72) * Math.PI * 2
     const across = Math.sin(angle) * wide
-    const forward = Math.min(Math.cos(angle) * wide, stopDepth - radius)
+    const forward = Math.max(
+      planned.bore ? planned.bore.start - radius : -wide,
+      Math.min(Math.cos(angle) * wide, planned.depth - radius),
+    )
     const px = -Math.cos(cut.side) * forward - Math.sin(cut.side) * across
     const pz = -Math.sin(cut.side) * forward + Math.cos(cut.side) * across
     return [px, cut.height + inward(tree, cut, px, pz) * Math.tan(cut.tilt), pz]
   })
-  const start = [Math.cos(cut.side) * radius, cut.height, Math.sin(cut.side) * radius]
-  for (let i = 0; i < 72; i++) positions.push(...start, ...rim[i], ...rim[i + 1])
+  for (let i = 1; i < 72; i++) positions.push(...rim[0], ...rim[i], ...rim[i + 1])
   plan.geometry.dispose()
   plan.geometry = new THREE.BufferGeometry()
   plan.geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
@@ -174,7 +187,7 @@ let engineSide = 1
 export function startTearing(tree: Tree, work: Work, split: boolean): void {
   const radius = tree.diameter / 2
   const height = hingeHeight(work)
-  const main = work.cuts[work.wedgeCut ?? work.active]
+  const main = hingeCut(work)
   splinters.start(() => {
     let x = 0
     let z = 0
@@ -188,7 +201,7 @@ export function startTearing(tree: Tree, work: Work, split: boolean): void {
         z += Math.sin(main.side) * step
       }
       if (Math.hypot(x, z) > radius * 0.97) continue
-      if (split || work.cuts.every((cut) => inward(tree, cut, x, z) >= cut.depth)) break
+      if (split || !work.cuts.some((cut) => isSevered(tree, cut, x, z))) break
     }
     return new THREE.Vector3(x, split ? height + Math.random() * (SECTION_TOP - height) : height, z)
   }, split ? 0.5 : 0.3)

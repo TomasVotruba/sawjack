@@ -1,7 +1,7 @@
 import { type Fall, advance, createFall } from './fall'
 import {
   type Cut, type Notch, type Result, type Tree, type Work,
-  MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, canWedge, evaluate, hingeHeight, mainCut,
+  MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, canWedge, evaluate, hingeHeight, isBored, mainCut, planBore, sawBore,
 } from './physics'
 import * as view from './scene'
 
@@ -22,12 +22,14 @@ const fromSide = (degrees: number) => {
   return Math.abs(degrees) === 180 ? 'opposite side' : side(degrees)
 }
 
-const inputs = ['side', 'tilt', 'height', 'stop'] as const
+const inputs = ['side', 'tilt', 'height', 'stop', 'hinge', 'strap'] as const
 const labels: Record<(typeof inputs)[number], (value: number) => string> = {
   side: fromSide,
   tilt: (value) => (value === 0 ? 'flat' : `${Math.abs(value)}° ${value > 0 ? 'up' : 'down'}`),
   height: (value) => `${value} cm`,
   stop: (value) => `${value} %, ${cm((value / 100) * tree.diameter)}`,
+  hinge: (value) => `${value} cm`,
+  strap: (value) => `${value} cm`,
 }
 
 let tree: Tree
@@ -42,6 +44,26 @@ const input = (id: string) => $<HTMLInputElement>(id)
 const value = (id: string) => input(id).valueAsNumber
 const active = (): Cut => work.cuts[work.active]
 const stopDepth = () => Math.min((value('stop') / 100) * tree.diameter, deepest(active()))
+
+const borePlan = () => {
+  const others = work.cuts.filter((_, i) => i !== work.active)
+  const plan = planBore(tree, others, active().side, value('hinge') / 100, value('strap') / 100)
+  // the front is fixed once the bar is in
+  if (active().depth > 0) plan.front = active().depth
+  return { front: plan.front, strap: Math.min(plan.strap, plan.front - 0.03) }
+}
+
+/** The active cut as it will be when finished */
+function plannedCut(): Cut {
+  const cut = active()
+  if (!cut.bore) return { ...cut, depth: stopDepth() }
+  const { front, strap } = borePlan()
+  return { ...cut, depth: front, bore: { ...cut.bore, start: strap, across: tree.diameter } }
+}
+
+const isDone = (): boolean => (active().bore
+  ? isBored(tree, active(), borePlan().strap)
+  : active().depth >= stopDepth())
 
 /** Steep cuts must not reach the ground or the end of the cut section. */
 function deepest(cut: Cut): number {
@@ -82,15 +104,24 @@ function start(): void {
 /** Sliders follow the cut the saw is in. */
 function showSliders(): void {
   const cut = active()
+  input('plunge').checked = cut.bore !== undefined
   input('side').value = String(deg(cut.side))
   input('tilt').value = String(deg(cut.tilt))
   input('height').value = String(Math.round(cut.height * 100))
-  if (cut.depth > 0) input('stop').value = String(Math.min(100, Math.ceil((cut.depth / tree.diameter) * 100)))
+  if (cut.depth > 0 && !cut.bore) input('stop').value = String(Math.min(100, Math.ceil((cut.depth / tree.diameter) * 100)))
 }
 
 function moveSaw(): void {
   if (phase === 'sawing' && active().depth === 0) {
-    Object.assign(active(), { side: rad(value('side')), tilt: rad(value('tilt')), height: value('height') / 100 })
+    const plunge = input('plunge').checked
+    const from = rad(value('side'))
+    Object.assign(active(), {
+      side: from,
+      tilt: plunge ? 0 : rad(value('tilt')),
+      height: value('height') / 100,
+      // go in from the right of the stake direction, where the camera starts
+      bore: plunge ? { start: 0, across: 0, from: Math.cos(from) >= 0 ? 1 : -1 } : undefined,
+    })
   }
   update()
 }
@@ -98,8 +129,11 @@ function moveSaw(): void {
 function newCut(): void {
   if (phase !== 'sawing' || result.status === 'pinched' || active().depth === 0 || work.cuts.length >= MAX_CUTS) return
   sawing = false
-  work.cuts.push({ ...active(), depth: 0 })
+  // what follows a plunge cut is the strap, not another plunge
+  if (active().bore) input('stop').value = '25'
+  work.cuts.push({ ...active(), depth: 0, bore: undefined })
   work.active = work.cuts.length - 1
+  showSliders()
   update()
 }
 
@@ -123,16 +157,21 @@ function update(): void {
   }
   $<HTMLFieldSetElement>('work').disabled = !standing
   // the kerf holds the bar, only the depth can change
-  for (const id of ['side', 'tilt', 'height']) input(id).disabled = cut.depth > 0
+  for (const id of ['side', 'tilt', 'height', 'plunge', 'hinge']) input(id).disabled = cut.depth > 0
+  for (const id of ['tilt', 'stop']) $(id).parentElement!.hidden = cut.bore !== undefined
+  for (const id of ['hinge', 'strap']) $(id).parentElement!.hidden = cut.bore === undefined
   const stuck = result.status === 'pinched'
-  $<HTMLButtonElement>('saw').disabled = stuck || cut.depth >= stopDepth()
+  $<HTMLButtonElement>('saw').disabled = stuck || isDone()
   $<HTMLButtonElement>('new').disabled = stuck || cut.depth === 0 || work.cuts.length >= MAX_CUTS
   $<HTMLButtonElement>('wedge').disabled = !canWedge(tree, work, result.notches) || work.wedgeLift >= MAX_WEDGE_LIFT
 
-  view.drawWork(tree, work, result.notches, stopDepth(), standing, phase === 'falling' && result.cause === 'split')
+  view.drawWork(tree, work, result.notches, plannedCut(), standing, phase === 'falling' && result.cause === 'split')
   drawList()
   drawPlans()
-  $('stats').textContent = `Cut ${cm(cut.depth)} deep. Holding wood ${cm(result.hingeThickness)} thick, `
+  const progress = cut.bore
+    ? `Bar ${cm(cut.bore.across)} through, strap ${cm(cut.depth > 0 ? cut.bore.start : borePlan().strap)}.`
+    : `Cut ${cm(cut.depth)} deep.`
+  $('stats').textContent = `${progress} Holding wood ${cm(result.hingeThickness)} thick, `
     + `${Math.round(Math.min(1, result.load) * 100)} % loaded.`
     + (work.wedgeLift > 0 ? ` Wedge ${cm(work.wedgeLift)}.` : '')
 }
@@ -170,6 +209,8 @@ function judge(): void {
     $('message').textContent = 'Saw is free. Keep sawing.'
   } else if (result.closing > PINCH_LOAD / 2) {
     $('message').textContent = 'The cut is closing on the bar.'
+  } else if (active().bore && active().depth > 0 && isDone()) {
+    $('message').textContent = 'Bored through. The strap holds the tree: make a new cut from the back to release it.'
   } else if (result.blocked) {
     $('message').textContent = 'The trunk sits on a closed cut. Without a notch there it has no room to fall.'
   } else if (result.load > 0.5) {
@@ -181,10 +222,10 @@ function judge(): void {
 
 function drawList(): void {
   const list = $('cuts')
-  list.replaceChildren(...work.cuts.map((cut, i) => {
+  list.replaceChildren(...work.cuts.map((_, i) => {
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = cut.depth > 0 ? `Cut ${i + 1}` : `Cut ${i + 1}, new`
+    button.textContent = `Cut ${i + 1}`
     button.setAttribute('aria-pressed', String(i === work.active))
     button.addEventListener('click', () => pickCut(i))
     return button
@@ -195,12 +236,15 @@ function drawList(): void {
 function drawPlans(): void {
   const scale = 100 / tree.diameter
   const notched = new Set(result.notches.flatMap(({ upper, lower }) => [upper, lower]))
-  const planned = { ...active(), depth: stopDepth() }
+  const planned = plannedCut()
+  const startOf = (cut: Cut) => cut.bore?.start ?? 0
 
   const line = (cut: Cut, style: string) => {
     const x = Math.cos(cut.side)
     const y = -cut.height * 100
-    return `<line x1="${x * 50}" y1="${y}" x2="${x * (50 - cut.depth * scale)}" y2="${y - cut.depth * 100 * Math.tan(cut.tilt)}" ${style}/>`
+    const rise = (distance: number) => y - distance * 100 * Math.tan(cut.tilt)
+    if (cut.depth === 0) return ''
+    return `<line x1="${x * (50 - startOf(cut) * scale)}" y1="${rise(startOf(cut))}" x2="${x * (50 - cut.depth * scale)}" y2="${rise(cut.depth)}" ${style}/>`
   }
   $('profile').innerHTML = `<rect x="-50" y="-140" width="100" height="120" fill="#e2bd80" stroke="#6b4a32" stroke-width="4"/>
     ${phase === 'sawing' ? line(planned, 'stroke="#ff5a1f" stroke-width="2" stroke-dasharray="4 3"') : ''}
@@ -208,7 +252,10 @@ function drawPlans(): void {
 
   const area = (cut: Cut, style: string) => {
     const edge = 50 - cut.depth * scale
-    return `<rect x="${edge}" y="-60" width="${60 + cut.depth * scale}" height="120" transform="rotate(${(cut.side * 180) / Math.PI})" ${style}/>`
+    const width = cut.bore ? (cut.depth - cut.bore.start) * scale : 60 + cut.depth * scale
+    const reached = cut.bore ? Math.min(120, 10 + cut.bore.across * scale) : 120
+    const top = cut.bore?.from === 1 ? 60 - reached : -60
+    return `<rect x="${edge}" y="${top}" width="${width}" height="${reached}" transform="rotate(${(cut.side * 180) / Math.PI})" ${style}/>`
   }
   $('top').innerHTML = `<clipPath id="disc"><circle r="50"/></clipPath>
     <circle r="52" fill="#6b4a32"/><circle r="50" fill="#e2bd80"/>
@@ -239,9 +286,9 @@ function frame(now: number): void {
   last = now
 
   if (phase === 'sawing' && sawing) {
-    const depth = Math.min(stopDepth(), active().depth + SAW_SPEED * dt)
-    if (depth <= active().depth) sawing = false
-    else active().depth = depth
+    if (isDone()) sawing = false
+    else if (active().bore) sawBore(tree, active(), borePlan(), SAW_SPEED * dt)
+    else active().depth = Math.min(stopDepth(), active().depth + SAW_SPEED * dt)
     update()
   } else if (phase === 'falling') {
     advance(fall, dt)
@@ -273,6 +320,7 @@ function hitWedge(): void {
 }
 
 for (const id of inputs) $(id).addEventListener('input', moveSaw)
+$('plunge').addEventListener('change', moveSaw)
 $('new').addEventListener('click', newCut)
 $('saw').addEventListener('pointerdown', startSaw)
 $('wedge').addEventListener('click', hitWedge)

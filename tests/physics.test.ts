@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { type Cut, type Result, type Tree, type Work, evaluate, findNotches } from '../src/physics'
+import { type Cut, type Result, type Tree, type Work, evaluate, findNotches, isBored, planBore, sawBore } from '../src/physics'
 
 const rad = (degrees: number) => (degrees * Math.PI) / 180
 
@@ -129,4 +129,35 @@ test('cuts that never met are blamed on the missing notch', () => {
     back(),
   ]
   expect(saw(tree({ lean: rad(12) }), cuts)).toMatchObject({ status: 'falling', cause: 'noNotch' })
+})
+
+function plunge(tree: Tree, hinge = 0.04, strap = 0.06): Cut {
+  const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
+  const plan = planBore(tree, notch(45), Math.PI, hinge, strap)
+  for (let i = 0; i < 2000 && !isBored(tree, cut, plan.strap); i++) sawBore(tree, cut, plan, 0.002)
+  return cut
+}
+
+test('plunge cut leaves the wanted hinge and strap', () => {
+  const cut = plunge(tree())
+  expect(cut.depth).toBeCloseTo(0.5 - 0.125 - 0.04)
+  expect(cut.bore).toMatchObject({ start: 0.06, across: 0.5 })
+})
+
+test('strap holds a heavy leaner until it is cut, then the hinge steers without a split', () => {
+  const leaner = tree({ lean: rad(12) })
+  const cuts = [...notch(45), plunge(leaner)]
+  expect(evaluate(leaner, { cuts, active: 2, wedgeCut: null, wedgeLift: 0 }).status).toBe('standing')
+
+  const result = saw(leaner, [...cuts, back()])
+  expect(result).toMatchObject({ status: 'falling', cause: 'hinge' })
+  expect(result.heading).toBeCloseTo(0, 1)
+})
+
+test('plunge cut goes through the trunk before it goes back', () => {
+  const cut: Cut = { ...back(), bore: { start: 0, across: 0, from: -1 } }
+  const plan = planBore(tree(), notch(45), Math.PI, 0.04, 0.06)
+  sawBore(tree(), cut, plan, 0.2)
+  expect(cut.bore?.across).toBeCloseTo(0.2)
+  expect(cut.bore?.start).toBeCloseTo(plan.front - 0.09)
 })
