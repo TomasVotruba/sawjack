@@ -10,6 +10,8 @@ Pick a side, an angle and a height, then saw as deep as you want, as many times 
 
 A heavy forward leaner splits on that back cut. Use a plunge cut instead of step 3: the bar goes through behind the hinge and saws back to a strap, then a normal cut from the back releases the strap.
 
+Start the plunge with the lower half of the bar tip, at 15° or more, and straighten the bar once the tip is buried. The upper half of the tip kicks the saw back.
+
 ```bash
 npm install
 npm run dev

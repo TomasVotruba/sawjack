@@ -1,7 +1,7 @@
 import { type Fall, advance, createFall } from './fall'
 import {
-  type Cut, type Notch, type Result, type Tree, type Work,
-  MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, canWedge, evaluate, hingeHeight, isBored, mainCut, planBore, sawBore,
+  type BoreStep, type Cut, type Notch, type Result, type Tree, type Work,
+  MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, SAFE_ENTRY, TIP_BURIED, canWedge, evaluate, hingeHeight, isBored, mainCut, planBore, sawBore,
 } from './physics'
 import * as view from './scene'
 
@@ -22,12 +22,13 @@ const fromSide = (degrees: number) => {
   return Math.abs(degrees) === 180 ? 'opposite side' : side(degrees)
 }
 
-const inputs = ['side', 'tilt', 'height', 'stop', 'hinge', 'strap'] as const
+const inputs = ['side', 'tilt', 'height', 'stop', 'entry', 'hinge', 'strap'] as const
 const labels: Record<(typeof inputs)[number], (value: number) => string> = {
   side: fromSide,
   tilt: (value) => (value === 0 ? 'flat' : `${Math.abs(value)}° ${value > 0 ? 'up' : 'down'}`),
   height: (value) => `${value} cm`,
   stop: (value) => `${value} %, ${cm((value / 100) * tree.diameter)}`,
+  entry: (value) => `${value}°, ${rad(value) < SAFE_ENTRY ? 'whole tip' : 'lower tip'} first`,
   hinge: (value) => `${value} cm`,
   strap: (value) => `${value} cm`,
 }
@@ -39,6 +40,7 @@ let result: Result
 let sawing = false
 let fall: Fall
 let wideView = false
+let kickbacks = 0
 
 const input = (id: string) => $<HTMLInputElement>(id)
 const value = (id: string) => input(id).valueAsNumber
@@ -88,7 +90,9 @@ function start(): void {
   work = { cuts: [{ side: 0, height: 0.6, tilt: 0, depth: 0 }], active: 0, wedgeCut: null, wedgeLift: 0 }
   wideView = false
   sawing = false
+  kickbacks = 0
   input('stop').value = '25'
+  input('entry').value = '0'
   const lean = deg(tree.leanHeading)
   const leansTo = lean === 0 ? 'straight at' : `${side(lean)} of`
   $('tree').textContent = `Trunk ${cm(tree.diameter)}, ${tree.height.toFixed(0)} m tall. `
@@ -159,13 +163,15 @@ function update(): void {
   // the kerf holds the bar, only the depth can change
   for (const id of ['side', 'tilt', 'height', 'plunge', 'hinge']) input(id).disabled = cut.depth > 0
   for (const id of ['tilt', 'stop']) $(id).parentElement!.hidden = cut.bore !== undefined
-  for (const id of ['hinge', 'strap']) $(id).parentElement!.hidden = cut.bore === undefined
+  // the wood guides the bar now
+  input('entry').disabled = cut.bore !== undefined && cut.bore.across > TIP_BURIED
+  for (const id of ['entry', 'hinge', 'strap']) $(id).parentElement!.hidden = cut.bore === undefined
   const stuck = result.status === 'pinched'
   $<HTMLButtonElement>('saw').disabled = stuck || isDone()
   $<HTMLButtonElement>('new').disabled = stuck || cut.depth === 0 || work.cuts.length >= MAX_CUTS
   $<HTMLButtonElement>('wedge').disabled = !canWedge(tree, work, result.notches) || work.wedgeLift >= MAX_WEDGE_LIFT
 
-  view.drawWork(tree, work, result.notches, plannedCut(), standing, phase === 'falling' && result.cause === 'split')
+  view.drawWork(tree, work, result.notches, plannedCut(), rad(value('entry')), standing, phase === 'falling' && result.cause === 'split')
   drawList()
   drawPlans()
   const progress = cut.bore
@@ -277,7 +283,8 @@ function land(): void {
     split: 'Barber chair! Too much lean on a thick hinge split the trunk. In real life this kills.',
   }[result.cause!]
   const verdict = miss <= 3 ? 'Right on the stake.' : `Missed the stake by ${side(deg(error))}.`
-  $('message').textContent = `${verdict} ${why}`
+  const luck = kickbacks > 0 ? ` Kickbacks: ${kickbacks}. Without a chain brake, the first one could have been the last.` : ''
+  $('message').textContent = `${verdict} ${why}${luck}`
 }
 
 let last = performance.now()
@@ -286,10 +293,12 @@ function frame(now: number): void {
   last = now
 
   if (phase === 'sawing' && sawing) {
+    let step: BoreStep = 'sawing'
     if (isDone()) sawing = false
-    else if (active().bore) sawBore(tree, active(), borePlan(), SAW_SPEED * dt)
+    else if (active().bore) step = sawBore(tree, active(), borePlan(), SAW_SPEED * dt, rad(value('entry')))
     else active().depth = Math.min(stopDepth(), active().depth + SAW_SPEED * dt)
     update()
+    if (step !== 'sawing') stopBore(step)
   } else if (phase === 'falling') {
     advance(fall, dt)
     view.showFall(fall, work.cuts[mainCut(work)].side + Math.PI, dt)
@@ -304,8 +313,20 @@ function frame(now: number): void {
   requestAnimationFrame(frame)
 }
 
+function stopBore(reason: Exclude<BoreStep, 'sawing'>): void {
+  sawing = false
+  if (reason === 'straighten') {
+    $('message').textContent = 'The tip is buried and cannot kick anymore. Set the bar angle to 0° and push it through.'
+    return
+  }
+  kickbacks++
+  view.kickBack()
+  $('message').textContent = 'Kickback! The upper half of the tip hit the wood and the chain threw the saw at you. '
+    + 'The chain brake stopped it. Angle the bar at least 15° and start with the lower tip.'
+}
+
 function startSaw(): void {
-  if (phase === 'sawing' && result.status !== 'pinched' && !view.isStriking()) sawing = true
+  if (phase === 'sawing' && result.status !== 'pinched' && !view.isStriking() && !view.isKicking()) sawing = true
 }
 
 function hitWedge(): void {

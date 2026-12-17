@@ -15,6 +15,7 @@ input { width: 100%; accent-color: #b4501e; }
 button { width: 100%; margin-top: 4px; padding: 6px; border: 0; border-radius: 5px; background: #45603a; color: #fff; font: inherit; cursor: pointer; touch-action: none; user-select: none; }
 #saw { background: #a84516; }
 button:focus-visible { outline: 3px solid #e0a13a; }
+.pair { display: flex; gap: 4px; }
 #plans { display: flex; gap: 8px; }
 #plans svg { width: 50%; min-width: 0; }
 #cuts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
