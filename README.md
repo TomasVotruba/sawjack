@@ -25,6 +25,7 @@ npm test
 - `src/wedge.ts` - felling wedge and the axe swing that drives it
 - `src/section.ts` - trunk carved by the cuts in a shader
 - `src/saw.ts`, `src/sawdust.ts` - chainsaw model with a running chain, and the chips it throws out
+- `src/sound.ts` - synthesised sounds, no audio files
 - `src/scene.ts` - Three.js scene
 - `src/main.ts` - controls and game loop
 
