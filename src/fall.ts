@@ -1,7 +1,6 @@
 // Rigid trunk falling in the vertical plane of its heading: s is the distance along it, y is up.
-import { type Cut, type Result, type Tree, massCentreHeight, notchLine, weight } from './physics'
+import { type Result, type Tree, massCentreHeight, weight } from './physics'
 
-export const CUT_HEIGHT = 0.6
 /** Cuts and the barber chair split stay below this height */
 export const SECTION_TOP = 2.4
 
@@ -51,23 +50,21 @@ export function branchLength(tree: Tree, y: number): number {
   return share < 0 ? 0 : tree.height * 0.15 * Math.max(0, 1 - share) ** 0.8 + 0.15
 }
 
-export function createFall(tree: Tree, cut: Cut, result: Result, startAngle = 0): Fall {
+/** Parts at cutHeight, where the hinge breaks. */
+export function createFall(tree: Tree, result: Result, cutHeight: number, startAngle = 0): Fall {
   const radius = tree.diameter / 2
   const split = result.cause === 'split'
   const lean = tree.lean * Math.cos(tree.leanHeading - result.heading)
   const leanShift = (y: number) => Math.max(0, y - SECTION_TOP) * Math.tan(lean)
-  const massY = CUT_HEIGHT + massCentreHeight(tree)
+  const massY = cutHeight + massCentreHeight(tree)
   const massStart = { s: leanShift(massY), y: massY }
-  const pivot = {
-    s: notchLine(tree, cut) * Math.cos(cut.aim - result.heading),
-    y: split ? SECTION_TOP : CUT_HEIGHT,
-  }
+  const pivot = { s: result.pivot, y: split ? SECTION_TOP : cutHeight }
 
   const point = (s: number, y: number, branches = 0): ContactPoint => ({ s, y, branches, touched: false })
-  const points = [point(-radius, CUT_HEIGHT)]
+  const points = [point(-radius, cutHeight)]
   if (!split) {
-    const lip = CUT_HEIGHT + cut.notchDepth * tree.diameter * Math.tan(cut.notchAngle)
-    points.push(point(pivot.s, CUT_HEIGHT), point(radius, Math.min(lip, SECTION_TOP)))
+    const lip = cutHeight + (radius - pivot.s) * Math.tan(result.opening)
+    points.push(point(pivot.s, cutHeight), point(radius, Math.min(lip, SECTION_TOP)))
   }
   for (let y = SECTION_TOP; y <= tree.height; y += 0.5) {
     points.push(point(radius * (1 - y / tree.height) + leanShift(y), y, branchLength(tree, y)))
@@ -88,10 +85,12 @@ export function createFall(tree: Tree, cut: Cut, result: Result, startAngle = 0)
     points,
     kilograms,
     inertia: kilograms * (tree.height * 0.25) ** 2,
-    releaseAngle: { hinge: cut.notchAngle, split: 1.3, torn: 0.15, noHinge: 0.05 }[result.cause!],
+    releaseAngle: {
+      hinge: Math.min(1.3, result.opening), split: 1.3, torn: 0.15, noNotch: 0.25, noHinge: 0.05,
+    }[result.cause!],
     hingeMoment: Math.max(0, kilograms * GRAVITY * (massStart.s - pivot.s)) * 0.9,
     stumpRadius: radius,
-    stumpTop: split ? SECTION_TOP : CUT_HEIGHT,
+    stumpTop: split ? SECTION_TOP : cutHeight,
     calm: 0,
     time: 0,
   }

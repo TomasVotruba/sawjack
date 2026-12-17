@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { CUT_HEIGHT, SECTION_TOP, branchLength, crownStart } from './fall'
+import { SECTION_TOP, branchLength, crownStart } from './fall'
 import type { Tree } from './physics'
 import { bark, foliage, seeded, wood } from './textures'
 
@@ -42,7 +42,7 @@ function shadowed(geometry: THREE.BufferGeometry, material: THREE.Material): THR
 
 export function rootFlare(tree: Tree): THREE.Mesh {
   const radius = tree.diameter / 2
-  const top = CUT_HEIGHT * 0.75
+  const top = 0.42
   const random = seeded(tree.height)
   const roots = Array.from({ length: 6 }, (_, i) => ({ angle: ((i + random() * 0.6) / 6) * Math.PI * 2, size: 0.5 + random() * 0.7 }))
   return shadowed(skin((y, angle) => {
