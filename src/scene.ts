@@ -5,6 +5,8 @@ import { type Fall, SECTION_TOP } from './fall'
 import { type Cut, type Notch, type Tree, type Work,
   BAR_WIDTH, KERF, hingeCut, hingeHeight, inward, isSevered, planeHeight, wedgeTilt,
 } from './physics'
+import { Chainsaw } from './saw'
+import { Sawdust } from './sawdust'
 import { Section } from './section'
 import { Splinters } from './splinters'
 import { Crown, forest, rootFlare, upperTrunk } from './tree'
@@ -59,6 +61,7 @@ const saw = new THREE.Group()
 const roots = new THREE.Group()
 const splinters = new Splinters()
 const dust = new Dust()
+const sawdust = new Sawdust()
 const wedge = new WedgeTool()
 let crown: Crown | null = null
 /** Wedge lift as shown: springs to the real one after each hit, so the tree shivers */
@@ -66,19 +69,10 @@ let lift = 0
 let liftSpeed = 0
 let shake = 0
 trunk.add(section.groups.trunk, upper)
-scene.add(section.groups.stump, section.groups.piece, saw, trunk, roots, splinters.mesh, dust.points, wedge.group)
+scene.add(section.groups.stump, section.groups.piece, saw, trunk, roots, splinters.mesh, dust.points, sawdust.mesh, wedge.group)
 
-const bar = new THREE.Mesh(
-  new THREE.BoxGeometry(0.09, 0.007, 1),
-  new THREE.MeshStandardMaterial({ color: 0x9aa0a3, metalness: 0.6, roughness: 0.4 }),
-)
-const body = new THREE.Mesh(
-  new THREE.BoxGeometry(0.2, 0.2, 0.36), new THREE.MeshStandardMaterial({ color: 0xe4571b }),
-)
-const handle = new THREE.Mesh(
-  new THREE.TorusGeometry(0.12, 0.014, 8, 20), new THREE.MeshStandardMaterial({ color: 0x222222 }),
-)
-saw.add(bar, body, handle)
+const chainsaw = new Chainsaw()
+saw.add(chainsaw.group)
 
 /** Where the saw will go at the chosen depth */
 const plan = new THREE.Mesh(
@@ -101,6 +95,7 @@ export function drawTree(tree: Tree): void {
   clear(roots)
   splinters.clear()
   dust.clear()
+  sawdust.clear()
   wedge.reset()
   lift = liftSpeed = shake = 0
   kick = Infinity
@@ -135,6 +130,7 @@ export function dropNotch(index: number, cut: Cut): void {
 
 const vertical = new THREE.Vector3(0, 1, 0)
 const sawHome = { position: new THREE.Vector3(), yaw: 0, out: new THREE.Vector3(), turn: 1 }
+const kerf = { exit: new THREE.Vector3(), out: sawHome.out, mouth: () => new THREE.Vector3() }
 let kick = Infinity
 const KICK_SECONDS = 1.3
 
@@ -170,34 +166,46 @@ function drawSaw(tree: Tree, cut: Cut, planned: Cut, entry: number): void {
     along = (radius - cut.bore.across + barLength / 2) * cut.bore.from
     engineSide = -cut.bore.from
   }
+  // engine on the near side, where the chips come out
+  if (cut.depth === 0 && !cut.bore) {
+    const along = -Math.sin(cut.side + Math.PI) * camera.position.x + Math.cos(cut.side + Math.PI) * camera.position.z
+    engineSide = along > 0 ? 1 : -1
+  }
   const reach = radius - forward
   const x = Math.cos(cut.side) * reach - Math.sin(cut.side) * along
   const z = Math.sin(cut.side) * reach + Math.cos(cut.side) * along
   saw.position.set(x, planeHeight(tree, cut, x, z), z)
   // local x goes into the tree along the bar plane
   saw.rotation.set(0, -(cut.side + Math.PI), cut.tilt, 'YZX')
+  sawHome.out.set(Math.sin(cut.side), 0, -Math.cos(cut.side)).multiplyScalar(engineSide)
   if (cut.bore) {
     // swing the engine to the strap side around the tip
-    const out = new THREE.Vector3(-Math.sin(cut.side), 0, Math.cos(cut.side)).multiplyScalar(cut.bore.from)
     const angle = entry * cut.bore.from
-    const arm = out.clone().multiplyScalar(barLength / 2)
+    const arm = sawHome.out.clone().multiplyScalar(barLength / 2)
     saw.position.sub(arm).add(arm.clone().applyAxisAngle(vertical, angle))
     saw.rotation.y += angle
-    sawHome.out.copy(out)
     sawHome.turn = cut.bore.from
   }
   sawHome.position.copy(saw.position)
+
+  // the chain runs back along the bottom of the bar and drops the chips where it leaves the bark
+  const onBark = (distance: number, towardsEngine: number): THREE.Vector3 => {
+    const inside = radius - distance
+    const point = new THREE.Vector3(Math.cos(cut.side) * inside, 0, Math.sin(cut.side) * inside)
+      .addScaledVector(sawHome.out, towardsEngine * Math.sqrt(Math.max(0, radius ** 2 - inside ** 2)) * 1.02)
+    return point.setY(planeHeight(tree, cut, point.x, point.z))
+  }
+  const opened = cut.bore?.start ?? 0
+  kerf.exit.copy(onBark(forward - 0.01, 1))
+  kerf.mouth = () => onBark(opened + Math.random() * Math.max(0, forward - opened), cut.bore || Math.random() < 0.6 ? 1 : -1)
   sawHome.yaw = saw.rotation.y
 
-  // engine on the far side, so it does not hide the cut
-  if (cut.depth === 0 && !cut.bore) {
-    const along = -Math.sin(cut.side + Math.PI) * camera.position.x + Math.cos(cut.side + Math.PI) * camera.position.z
-    engineSide = along > 0 ? -1 : 1
-  }
-  bar.scale.z = barLength
-  bar.position.x = -0.045
-  body.position.set(-0.045, 0.03, engineSide * (barLength / 2 + 0.18))
-  handle.position.set(-0.045, 0.14, engineSide * (barLength / 2 + 0.14))
+  chainsaw.setLength(barLength)
+  // lies on its side: bottom of the bar goes into the wood, the handle is away from it
+  chainsaw.group.position.set(-BAR_WIDTH / 2, 0, (engineSide * barLength) / 2)
+  chainsaw.group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, -engineSide), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, engineSide, 0),
+  ))
 
   // planned kerf sticks out of the bark a bit, so it is visible all around
   const wide = radius * 1.18
@@ -336,8 +344,15 @@ function fly(seconds: number): void {
   controls.enabled = true
 }
 
+export function runSaw(running: boolean): void {
+  chainsaw.running = running
+}
+
 export function render(seconds: number): void {
   fly(seconds)
+  chainsaw.update(seconds)
+  if (chainsaw.running) sawdust.emit(kerf, seconds)
+  sawdust.update(seconds)
   dust.update(seconds)
   section.update(seconds)
   moveKick(seconds)

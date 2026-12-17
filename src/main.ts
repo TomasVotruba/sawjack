@@ -309,6 +309,7 @@ function frame(now: number): void {
     if (fall.resting) land()
   }
   view.showWedge(tree, work, phase === 'sawing', dt)
+  view.runSaw(sawing)
   view.render(dt)
   requestAnimationFrame(frame)
 }
