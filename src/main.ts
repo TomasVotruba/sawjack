@@ -1,13 +1,14 @@
 import { type Fall, advance, createFall } from './fall'
 import {
-  type Cut, type Result, type Tree, MAX_WEDGE_LIFT, PINCH_LOAD, backLine, canWedge, evaluate, notchLine,
+  type Cut, type Notch, type Result, type Tree, type Work,
+  MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, canWedge, evaluate, hingeHeight, mainCut,
 } from './physics'
 import * as view from './scene'
 
 const SAW_SPEED = 0.06
 const WEDGE_HIT = 0.005
 
-type Phase = 'notch' | 'back' | 'falling' | 'done'
+type Phase = 'sawing' | 'falling' | 'done'
 
 const $ = <T extends Element = HTMLElement>(id: string) => document.querySelector<T>(`#${id}`)!
 const rad = (degrees: number) => (degrees * Math.PI) / 180
@@ -16,35 +17,38 @@ const cm = (metres: number) => `${(metres * 100).toFixed(1)} cm`
 const side = (degrees: number) => (degrees === 0 ? 'straight' : `${Math.abs(degrees)}° ${degrees > 0 ? 'right' : 'left'}`)
 const between = (min: number, max: number) => min + Math.random() * (max - min)
 
-const inputs = ['aim', 'notchDepth', 'notchAngle', 'backHeight', 'backSkew'] as const
+const fromSide = (degrees: number) => {
+  if (degrees === 0) return 'stake side'
+  return Math.abs(degrees) === 180 ? 'opposite side' : side(degrees)
+}
+
+const inputs = ['side', 'tilt', 'height', 'stop'] as const
 const labels: Record<(typeof inputs)[number], (value: number) => string> = {
-  aim: side,
-  notchDepth: (value) => `${value} %`,
-  notchAngle: (value) => `${value}°`,
-  backHeight: (value) => `${value} cm`,
-  backSkew: side,
+  side: fromSide,
+  tilt: (value) => (value === 0 ? 'flat' : `${Math.abs(value)}° ${value > 0 ? 'up' : 'down'}`),
+  height: (value) => `${value} cm`,
+  stop: (value) => `${value} %, ${cm((value / 100) * tree.diameter)}`,
 }
 
 let tree: Tree
 let phase: Phase
-let backDepth: number
-let wedgeLift: number
+let work: Work
 let result: Result
 let sawing = false
 let fall: Fall
 let wideView = false
 
-const value = (id: string) => $<HTMLInputElement>(id).valueAsNumber
+const input = (id: string) => $<HTMLInputElement>(id)
+const value = (id: string) => input(id).valueAsNumber
+const active = (): Cut => work.cuts[work.active]
+const stopDepth = () => Math.min((value('stop') / 100) * tree.diameter, deepest(active()))
 
-const readCut = (): Cut => ({
-  aim: rad(value('aim')),
-  notchDepth: value('notchDepth') / 100,
-  notchAngle: rad(value('notchAngle')),
-  backHeight: value('backHeight') / 100,
-  backSkew: rad(value('backSkew')),
-  backDepth,
-  wedgeLift,
-})
+/** Steep cuts must not reach the ground or the end of the cut section. */
+function deepest(cut: Cut): number {
+  if (cut.tilt === 0) return tree.diameter
+  const room = cut.tilt > 0 ? 2.3 - cut.height : cut.height - 0.1
+  return Math.min(tree.diameter, room / Math.abs(Math.tan(cut.tilt)))
+}
 
 function newTree(): void {
   tree = {
@@ -58,80 +62,160 @@ function newTree(): void {
 }
 
 function start(): void {
-  phase = 'notch'
-  backDepth = wedgeLift = 0
+  phase = 'sawing'
+  work = { cuts: [{ side: 0, height: 0.6, tilt: 0, depth: 0 }], active: 0, wedgeCut: null, wedgeLift: 0 }
   wideView = false
   sawing = false
+  input('stop').value = '25'
   const lean = deg(tree.leanHeading)
   const leansTo = lean === 0 ? 'straight at' : `${side(lean)} of`
   $('tree').textContent = `Trunk ${cm(tree.diameter)}, ${tree.height.toFixed(0)} m tall. `
     + `Leans ${deg(tree.lean)}°, ${leansTo} the red stake. Drop it on the stake.`
   $('message').textContent = ''
   view.drawTree(tree)
-  view.viewCut(rad(value('aim')))
+  view.viewCut()
+  showSliders()
+  result = evaluate(tree, work)
+  update()
+}
+
+/** Sliders follow the cut the saw is in. */
+function showSliders(): void {
+  const cut = active()
+  input('side').value = String(deg(cut.side))
+  input('tilt').value = String(deg(cut.tilt))
+  input('height').value = String(Math.round(cut.height * 100))
+  if (cut.depth > 0) input('stop').value = String(Math.min(100, Math.ceil((cut.depth / tree.diameter) * 100)))
+}
+
+function moveSaw(): void {
+  if (phase === 'sawing' && active().depth === 0) {
+    Object.assign(active(), { side: rad(value('side')), tilt: rad(value('tilt')), height: value('height') / 100 })
+  }
+  update()
+}
+
+function newCut(): void {
+  if (phase !== 'sawing' || result.status === 'pinched' || active().depth === 0 || work.cuts.length >= MAX_CUTS) return
+  sawing = false
+  work.cuts.push({ ...active(), depth: 0 })
+  work.active = work.cuts.length - 1
+  update()
+}
+
+function pickCut(index: number): void {
+  if (phase !== 'sawing' || result.status === 'pinched' || index === work.active) return
+  sawing = false
+  // an unused cut would only be in the way
+  if (active().depth === 0) work.cuts.splice(work.active, 1)
+  work.active = Math.min(index, work.cuts.length - 1)
+  showSliders()
   update()
 }
 
 function update(): void {
-  const cut = readCut()
+  if (phase === 'sawing') judge()
+  const standing = phase === 'sawing'
+  const cut = active()
+
   for (const id of inputs) {
     $(id).parentElement!.querySelector('output')!.textContent = labels[id](value(id))
   }
-  $<HTMLFieldSetElement>('notch').disabled = phase !== 'notch'
-  $<HTMLFieldSetElement>('back').disabled = phase !== 'back'
-  // the kerf fixes the back cut once sawing starts
-  for (const id of ['backHeight', 'backSkew']) $<HTMLInputElement>(id).disabled = backDepth > 0
+  $<HTMLFieldSetElement>('work').disabled = !standing
+  // the kerf holds the bar, only the depth can change
+  for (const id of ['side', 'tilt', 'height']) input(id).disabled = cut.depth > 0
+  const stuck = result.status === 'pinched'
+  $<HTMLButtonElement>('saw').disabled = stuck || cut.depth >= stopDepth()
+  $<HTMLButtonElement>('new').disabled = stuck || cut.depth === 0 || work.cuts.length >= MAX_CUTS
+  $<HTMLButtonElement>('wedge').disabled = !canWedge(tree, work, result.notches) || work.wedgeLift >= MAX_WEDGE_LIFT
 
-  if (phase === 'back') judge(cut)
-  view.drawCuts(tree, cut, phase !== 'notch', phase === 'back', phase === 'falling' && result.cause === 'split')
-  drawTop(cut)
-
-  $<HTMLButtonElement>('wedge').disabled = !canWedge(tree, cut) || wedgeLift >= MAX_WEDGE_LIFT
-  $('stats').textContent = phase === 'notch'
-    ? ''
-    : `Back cut ${cm(backDepth)}, hinge ${cm(Math.max(0, notchLine(tree, cut) - backLine(tree, cut, 0)))}, wedge ${cm(wedgeLift)}`
+  view.drawWork(tree, work, result.notches, stopDepth(), standing, phase === 'falling' && result.cause === 'split')
+  drawList()
+  drawPlans()
+  $('stats').textContent = `Cut ${cm(cut.depth)} deep. Holding wood ${cm(result.hingeThickness)} thick, `
+    + `${Math.round(Math.min(1, result.load) * 100)} % loaded.`
+    + (work.wedgeLift > 0 ? ` Wedge ${cm(work.wedgeLift)}.` : '')
 }
 
-function judge(cut: Cut): void {
-  const wasPinched = result?.status === 'pinched'
-  result = evaluate(tree, cut)
+const pairOf = ({ upper, lower }: Notch) => `${Math.min(upper, lower)}-${Math.max(upper, lower)}`
+
+function judge(): void {
+  const before = result
+  result = evaluate(tree, work)
+  const known = new Set(before.notches.map(pairOf))
+  const fresh = result.notches.findIndex((notch) => !known.has(pairOf(notch)))
 
   if (result.status === 'falling') {
     phase = 'falling'
     sawing = false
     $('message').textContent = result.cause === 'split' ? 'Barber chair! The trunk splits!' : 'Timber!'
-    $<HTMLFieldSetElement>('back').disabled = true
-    fall = createFall(tree, cut, result, view.shownTilt(tree, cut))
-    view.startTearing(tree, cut, result.cause === 'split')
-    view.viewHinge(cut.aim)
+    fall = createFall(tree, result, hingeHeight(work), view.shownTilt(tree, work))
+    view.startTearing(tree, work, result.cause === 'split')
+    view.viewHinge(result.heading)
   } else if (result.status === 'pinched') {
     sawing = false
-    $('message').textContent = canWedge(tree, cut)
-      ? wedgeLift >= MAX_WEDGE_LIFT
-        ? 'Saw stuck, and the wedge is all the way in. Try again with another notch direction.'
-        : 'Saw stuck! The tree sat back and closed the cut. Hit the wedge to lift it.'
-      : 'Saw stuck, and the cut is too shallow for a wedge. Try again with another notch direction.'
-  } else if (wasPinched) {
+    if (!canWedge(tree, work, result.notches)) {
+      $('message').textContent = 'Saw stuck, and there is no room for a wedge. Try again and saw from the other side of the lean.'
+    } else {
+      $('message').textContent = work.wedgeLift >= MAX_WEDGE_LIFT
+        ? 'Saw stuck, and the wedge is all the way in. Try again in another direction.'
+        : 'Saw stuck! The weight closed the cut on the bar. Hit the wedge to lift the tree.'
+    }
+  } else if (fresh >= 0) {
+    sawing = false
+    const { lower, opening } = result.notches[fresh]
+    view.dropNotch(fresh, work.cuts[lower])
+    $('message').textContent = `The cuts met and a ${deg(opening)}° notch fell out.`
+  } else if (before.status === 'pinched') {
     $('message').textContent = 'Saw is free. Keep sawing.'
-  } else if (result.load < PINCH_LOAD / 2) {
-    $('message').textContent = 'The cut is closing. Use the wedge before the saw gets stuck.'
-  } else {
-    $('message').textContent = result.load > 0.5 ? 'The tree starts to move...' : ''
+  } else if (result.closing > PINCH_LOAD / 2) {
+    $('message').textContent = 'The cut is closing on the bar.'
+  } else if (result.blocked) {
+    $('message').textContent = 'The trunk sits on a closed cut. Without a notch there it has no room to fall.'
+  } else if (result.load > 0.5) {
+    $('message').textContent = 'The tree starts to move...'
+  } else if (sawing || active().depth === 0) {
+    $('message').textContent = ''
   }
 }
 
-function drawTop(cut: Cut): void {
+function drawList(): void {
+  const list = $('cuts')
+  list.replaceChildren(...work.cuts.map((cut, i) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = cut.depth > 0 ? `Cut ${i + 1}` : `Cut ${i + 1}, new`
+    button.setAttribute('aria-pressed', String(i === work.active))
+    button.addEventListener('click', () => pickCut(i))
+    return button
+  }))
+}
+
+/** Trunk from the right side and from above, the stake is on the right in both. */
+function drawPlans(): void {
   const scale = 100 / tree.diameter
-  const clipped = (x1: number, x2: number, x3: number, x4: number) =>
-    `<polygon points="-50,${-x1 * scale} 50,${-x2 * scale} 50,${-x3 * scale} -50,${-x4 * scale}" fill="#3a2a1c" clip-path="url(#disc)"/>`
-  const radius = tree.diameter / 2
-  const notch = notchLine(tree, cut)
-  const left = backLine(tree, cut, -radius)
-  const right = backLine(tree, cut, radius)
+  const notched = new Set(result.notches.flatMap(({ upper, lower }) => [upper, lower]))
+  const planned = { ...active(), depth: stopDepth() }
+
+  const line = (cut: Cut, style: string) => {
+    const x = Math.cos(cut.side)
+    const y = -cut.height * 100
+    return `<line x1="${x * 50}" y1="${y}" x2="${x * (50 - cut.depth * scale)}" y2="${y - cut.depth * 100 * Math.tan(cut.tilt)}" ${style}/>`
+  }
+  $('profile').innerHTML = `<rect x="-50" y="-140" width="100" height="120" fill="#e2bd80" stroke="#6b4a32" stroke-width="4"/>
+    ${phase === 'sawing' ? line(planned, 'stroke="#ff5a1f" stroke-width="2" stroke-dasharray="4 3"') : ''}
+    ${work.cuts.map((cut) => line(cut, 'stroke="#3a2a1c" stroke-width="3"')).join('')}`
+
+  const area = (cut: Cut, style: string) => {
+    const edge = 50 - cut.depth * scale
+    return `<rect x="${edge}" y="-60" width="${60 + cut.depth * scale}" height="120" transform="rotate(${(cut.side * 180) / Math.PI})" ${style}/>`
+  }
   $('top').innerHTML = `<clipPath id="disc"><circle r="50"/></clipPath>
     <circle r="52" fill="#6b4a32"/><circle r="50" fill="#e2bd80"/>
-    ${clipped(radius, radius, notch, notch)}
-    ${backDepth > 0 ? clipped(left, right, -radius * 3, -radius * 3) : ''}`
+    <g clip-path="url(#disc)">
+    ${work.cuts.map((cut, i) => (cut.depth > 0 ? area(cut, `fill="${notched.has(i) ? '#3a2a1c' : '#7d5f41'}"`) : '')).join('')}
+    ${phase === 'sawing' ? area(planned, 'fill="none" stroke="#ff5a1f" stroke-width="2" stroke-dasharray="4 3"') : ''}
+    </g><path d="M54 -5 L60 0 L54 5 Z" fill="#e0401c"/>`
 }
 
 function land(): void {
@@ -141,6 +225,7 @@ function land(): void {
   const why = {
     hinge: 'The hinge held and steered the fall.',
     torn: 'Side lean tore the hinge, so the tree went with its weight.',
+    noNotch: 'There was no notch, so the wood tore early and the weight took over.',
     noHinge: 'You cut through the hinge, so nothing steered the tree.',
     split: 'Barber chair! Too much lean on a thick hinge split the trunk. In real life this kills.',
   }[result.cause!]
@@ -153,42 +238,42 @@ function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000)
   last = now
 
-  if (phase === 'back' && sawing) {
-    backDepth += SAW_SPEED * dt
+  if (phase === 'sawing' && sawing) {
+    const depth = Math.min(stopDepth(), active().depth + SAW_SPEED * dt)
+    if (depth <= active().depth) sawing = false
+    else active().depth = depth
     update()
   } else if (phase === 'falling') {
     advance(fall, dt)
-    view.showFall(fall, rad(value('aim')), dt)
+    view.showFall(fall, work.cuts[mainCut(work)].side + Math.PI, dt)
     if (fall.angle > 0.5 && !wideView) {
       wideView = true
       view.viewFall(fall.heading)
     }
     if (fall.resting) land()
   }
-  view.showWedge(tree, readCut(), phase === 'back', dt)
+  view.showWedge(tree, work, phase === 'sawing', dt)
   view.render(dt)
   requestAnimationFrame(frame)
 }
 
 function startSaw(): void {
-  if (phase === 'back' && result.status !== 'pinched' && !view.isStriking()) sawing = true
+  if (phase === 'sawing' && result.status !== 'pinched' && !view.isStriking()) sawing = true
 }
 
 function hitWedge(): void {
-  if (phase !== 'back' || view.isStriking() || wedgeLift >= MAX_WEDGE_LIFT || !canWedge(tree, readCut())) return
+  if (phase !== 'sawing' || view.isStriking() || work.wedgeLift >= MAX_WEDGE_LIFT) return
+  if (!canWedge(tree, work, result.notches)) return
   sawing = false
   view.strikeWedge(() => {
-    wedgeLift = Math.min(MAX_WEDGE_LIFT, wedgeLift + WEDGE_HIT)
+    work.wedgeCut ??= work.active
+    work.wedgeLift = Math.min(MAX_WEDGE_LIFT, work.wedgeLift + WEDGE_HIT)
     update()
   })
 }
 
-for (const id of inputs) $(id).addEventListener('input', update)
-$('cutNotch').addEventListener('click', () => {
-  phase = 'back'
-  view.viewCut(rad(value('aim')))
-  update()
-})
+for (const id of inputs) $(id).addEventListener('input', moveSaw)
+$('new').addEventListener('click', newCut)
 $('saw').addEventListener('pointerdown', startSaw)
 $('wedge').addEventListener('click', hitWedge)
 $('retry').addEventListener('click', start)
@@ -197,16 +282,18 @@ for (const event of ['pointerup', 'pointercancel', 'blur']) {
   window.addEventListener(event, () => { sawing = false })
 }
 window.addEventListener('keydown', (event) => {
-  if (event.code === 'Space' && phase === 'back') {
+  if (event.code === 'Space' && phase === 'sawing') {
     event.preventDefault()
-    startSaw()
+    // a held key must not restart the saw after it stopped on its own
+    if (!event.repeat) startSaw()
   }
   if (event.code === 'KeyW' && !event.repeat) hitWedge()
+  if (event.code === 'KeyN' && !event.repeat) newCut()
 })
 window.addEventListener('keyup', (event) => {
   if (event.code !== 'Space') return
   // releasing Space would click a focused button
-  if (phase !== 'notch') event.preventDefault()
+  if (phase === 'sawing') event.preventDefault()
   sawing = false
 })
 

@@ -13,7 +13,12 @@ input { width: 100%; accent-color: #b4501e; }
 button { width: 100%; margin-top: 4px; padding: 6px; border: 0; border-radius: 5px; background: #45603a; color: #fff; font: inherit; cursor: pointer; touch-action: none; user-select: none; }
 #saw { background: #a84516; }
 button:focus-visible { outline: 3px solid #e0a13a; }
-#top { display: block; width: 96px; margin: 0 auto; }
+#plans { display: flex; gap: 8px; }
+#plans svg { width: 50%; min-width: 0; }
+#cuts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+#cuts button { width: auto; margin: 0; padding: 3px 9px; background: #8a917b; }
+#cuts button[aria-pressed=true] { background: #a84516; }
+button:disabled { opacity: .45; cursor: default; }
 #stats { min-height: 40px; font-variant-numeric: tabular-nums; }
 #message { position: fixed; bottom: 24px; left: 294px; right: 12px; margin: auto; width: fit-content; max-width: 560px; padding: 12px 18px; border-radius: 8px; background: #24301fe8; color: #fff; font-size: 16px; }
 #message:empty { display: none; }
