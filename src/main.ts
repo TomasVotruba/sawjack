@@ -4,6 +4,7 @@ import {
   MAX_CUTS, MAX_WEDGE_LIFT, PINCH_LOAD, SAFE_ENTRY, TIP_BURIED, canWedge, evaluate, hingeHeight, isBored, mainCut, planBore, sawBore,
 } from './physics'
 import * as view from './scene'
+import { Sound } from './sound'
 
 const SAW_SPEED = 0.06
 const WEDGE_HIT = 0.005
@@ -41,6 +42,8 @@ let sawing = false
 let fall: Fall
 let wideView = false
 let kickbacks = 0
+let sound: Sound | null = null
+let muted = localStorage.getItem('muted') === '1'
 
 const input = (id: string) => $<HTMLInputElement>(id)
 const value = (id: string) => input(id).valueAsNumber
@@ -98,6 +101,7 @@ function start(): void {
   $('tree').textContent = `Trunk ${cm(tree.diameter)}, ${tree.height.toFixed(0)} m tall. `
     + `Leans ${deg(tree.lean)}°, ${leansTo} the red stake. Drop it on the stake.`
   $('message').textContent = ''
+  sound?.quiet()
   view.drawTree(tree)
   view.viewCut()
   showSliders()
@@ -195,6 +199,7 @@ function judge(): void {
     sawing = false
     $('message').textContent = result.cause === 'split' ? 'Barber chair! The trunk splits!' : 'Timber!'
     fall = createFall(tree, result, hingeHeight(work), view.shownTilt(tree, work))
+    sound?.startFall(result.cause === 'split')
     view.startTearing(tree, work, result.cause === 'split')
     view.viewHinge(result.heading)
   } else if (result.status === 'pinched') {
@@ -209,6 +214,7 @@ function judge(): void {
   } else if (fresh >= 0) {
     sawing = false
     const { lower, opening } = result.notches[fresh]
+    sound?.piece()
     view.dropNotch(fresh, work.cuts[lower])
     $('message').textContent = `The cuts met and a ${deg(opening)}° notch fell out.`
   } else if (before.status === 'pinched') {
@@ -273,6 +279,7 @@ function drawPlans(): void {
 
 function land(): void {
   phase = 'done'
+  sound?.quiet()
   const error = Math.atan2(Math.sin(result.heading), Math.cos(result.heading))
   const miss = Math.abs(deg(error))
   const why = {
@@ -301,6 +308,7 @@ function frame(now: number): void {
     if (step !== 'sawing') stopBore(step)
   } else if (phase === 'falling') {
     advance(fall, dt)
+    sound?.fall(fall.spin, fall.pivot !== null, fall.impacts.length, dt)
     view.showFall(fall, work.cuts[mainCut(work)].side + Math.PI, dt)
     if (fall.angle > 0.5 && !wideView) {
       wideView = true
@@ -310,6 +318,7 @@ function frame(now: number): void {
   }
   view.showWedge(tree, work, phase === 'sawing', dt)
   view.runSaw(sawing)
+  sound?.saw(sawing)
   view.render(dt)
   requestAnimationFrame(frame)
 }
@@ -322,6 +331,7 @@ function stopBore(reason: Exclude<BoreStep, 'sawing'>): void {
   }
   kickbacks++
   view.kickBack()
+  sound?.kickback()
   $('message').textContent = 'Kickback! The upper half of the tip hit the wood and the chain threw the saw at you. '
     + 'The chain brake stopped it. Angle the bar at least 15° and start with the lower tip.'
 }
@@ -335,16 +345,44 @@ function hitWedge(): void {
   if (!canWedge(tree, work, result.notches)) return
   sawing = false
   view.strikeWedge(() => {
+    sound?.wedge()
     work.wedgeCut ??= work.active
     work.wedgeLift = Math.min(MAX_WEDGE_LIFT, work.wedgeLift + WEDGE_HIT)
     update()
   })
 }
 
+/** Browsers allow sound only after the first click or key. */
+function wakeSound(): void {
+  if (sound) return
+  const context = new AudioContext()
+  sound = new Sound(context)
+  sound.muted = muted
+  // frames stop in a hidden tab, so the sound has to stop too
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) void context.suspend()
+    else void context.resume()
+  })
+}
+
+function showMute(): void {
+  $('sound').textContent = muted ? 'Sound off (M)' : 'Sound on (M)'
+  $('sound').setAttribute('aria-pressed', String(!muted))
+}
+
+function toggleMute(): void {
+  muted = !muted
+  localStorage.setItem('muted', muted ? '1' : '0')
+  if (sound) sound.muted = muted
+  showMute()
+}
+
 for (const id of inputs) $(id).addEventListener('input', moveSaw)
 $('plunge').addEventListener('change', moveSaw)
 $('new').addEventListener('click', newCut)
 $('saw').addEventListener('pointerdown', startSaw)
+$('sound').addEventListener('click', toggleMute)
+for (const event of ['pointerdown', 'keydown']) window.addEventListener(event, wakeSound, { capture: true })
 $('wedge').addEventListener('click', hitWedge)
 $('retry').addEventListener('click', start)
 $('next').addEventListener('click', newTree)
@@ -358,6 +396,7 @@ window.addEventListener('keydown', (event) => {
     if (!event.repeat) startSaw()
   }
   if (event.code === 'KeyW' && !event.repeat) hitWedge()
+  if (event.code === 'KeyM' && !event.repeat) toggleMute()
   if (event.code === 'KeyN' && !event.repeat) newCut()
 })
 window.addEventListener('keyup', (event) => {
@@ -367,5 +406,6 @@ window.addEventListener('keyup', (event) => {
   sawing = false
 })
 
+showMute()
 newTree()
 requestAnimationFrame(frame)
